@@ -1,6 +1,8 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { authenticate, createFolder, listChildFolders, listCollections, listGroups, logout } from "../lib/girder-api";
+import type { GirderCollection, GirderFolder, GirderGroup } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
 
@@ -20,42 +22,12 @@ type Experiment = {
   files: ExperimentFile[];
 };
 
-const groups = ["Duke", "UCLA", "Pitt"];
-
-const initialExperiments: Experiment[] = [
-  {
-    id: "exp-01",
-    name: "Longitudinal Cohort",
-    group: "Duke",
-    files: [
-      { id: "file-01", name: "cohort-overview.pdf", bytes: 2480000, uploadedAt: "Oct 12, 2026", kind: "pdf" },
-      { id: "file-02", name: "visit-schedule.docx", bytes: 438000, uploadedAt: "Oct 10, 2026", kind: "document" },
-      { id: "file-03", name: "baseline-results.csv", bytes: 1840000, uploadedAt: "Oct 08, 2026", kind: "document" },
-      { id: "file-04", name: "sample-plate-04.png", bytes: 5720000, uploadedAt: "Oct 06, 2026", kind: "image" },
-      { id: "file-05", name: "consent-template.pdf", bytes: 920000, uploadedAt: "Oct 03, 2026", kind: "pdf" },
-      { id: "file-06", name: "lab-notes.docx", bytes: 316000, uploadedAt: "Sep 28, 2026", kind: "document" },
-    ],
-  },
-  {
-    id: "exp-02",
-    name: "Env Deep Sequencing",
-    group: "UCLA",
-    files: [
-      { id: "file-07", name: "sequencing-run-12.pdf", bytes: 3920000, uploadedAt: "Oct 09, 2026", kind: "pdf" },
-      { id: "file-08", name: "env-alignment.csv", bytes: 7280000, uploadedAt: "Oct 07, 2026", kind: "document" },
-      { id: "file-09", name: "gel-image-12.jpg", bytes: 2140000, uploadedAt: "Oct 02, 2026", kind: "image" },
-    ],
-  },
-  {
-    id: "exp-03",
-    name: "Antibody Response",
-    group: "Pitt",
-    files: [
-      { id: "file-10", name: "assay-protocol.pdf", bytes: 1640000, uploadedAt: "Oct 11, 2026", kind: "pdf" },
-      { id: "file-11", name: "response-panel.xlsx", bytes: 940000, uploadedAt: "Oct 05, 2026", kind: "document" },
-    ],
-  },
-];
+type GroupWorkspace = {
+  id: string;
+  name: string;
+  collectionId?: string;
+  experimentsFolderId?: string;
+};
 
 function classifyFile(name: string): FileKind {
   const extension = name.split(".").pop()?.toLowerCase();
@@ -95,8 +67,9 @@ function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input className={`input ${props.className ?? ""}`} {...props} />;
 }
 
-function Avatar() {
-  return <span className="avatar" aria-label="Signed in as Alex Morgan">AM</span>;
+function Avatar({ label }: { label: string }) {
+  const initials = label.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  return <span className="avatar" aria-label={`Signed in as ${label}`}>{initials || "U"}</span>;
 }
 
 function Progress({ value }: { value: number }) {
@@ -120,8 +93,13 @@ function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelet
 }
 
 export default function Home() {
-  const [experiments, setExperiments] = useState(initialExperiments);
-  const [activeId, setActiveId] = useState(initialExperiments[0].id);
+  const [groups, setGroups] = useState<GroupWorkspace[]>([]);
+  const [experiments, setExperiments] = useState<Experiment[]>([]);
+  const [activeId, setActiveId] = useState("");
+  const [currentUser, setCurrentUser] = useState<{ login?: string; email?: string } | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [apiError, setApiError] = useState("");
   const [adminMode, setAdminMode] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
@@ -129,11 +107,17 @@ export default function Home() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [experimentName, setExperimentName] = useState("");
-  const [experimentGroup, setExperimentGroup] = useState(groups[0]);
+  const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadTimerRef = useRef<number | null>(null);
+  const autoConnectStartedRef = useRef(false);
 
-  const activeExperiment = experiments.find((experiment) => experiment.id === activeId) ?? experiments[0];
+  const activeExperiment = experiments.find((experiment) => experiment.id === activeId) ?? {
+    id: "",
+    name: isConnected ? "No experiments found" : "Connect to the server",
+    group: "",
+    files: [],
+  };
   const visibleFiles = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return activeExperiment.files;
@@ -148,6 +132,88 @@ export default function Home() {
 
   useEffect(() => () => {
     if (uploadTimerRef.current !== null) window.clearInterval(uploadTimerRef.current);
+  }, []);
+
+  async function loadWorkspace() {
+    const [serverGroups, collections] = await Promise.all([listGroups(), listCollections()]);
+    const workspaceResults = await Promise.all(serverGroups.map(async (group: GirderGroup) => {
+      const collection = collections.find((entry: GirderCollection) => entry.name.toLowerCase() === group.name.toLowerCase());
+      if (!collection) return { workspace: { id: group._id, name: group.name }, experiments: [] as Experiment[] };
+
+      try {
+        const collectionFolders = await listChildFolders("collection", collection._id);
+        const experimentsFolder = collectionFolders.find((folder: GirderFolder) => folder.name.toLowerCase() === "experiments");
+        if (!experimentsFolder) {
+          return {
+            workspace: { id: group._id, name: group.name, collectionId: collection._id },
+            experiments: [] as Experiment[],
+          };
+        }
+
+        const experimentFolders = await listChildFolders("folder", experimentsFolder._id);
+        return {
+          workspace: {
+            id: group._id,
+            name: group.name,
+            collectionId: collection._id,
+            experimentsFolderId: experimentsFolder._id,
+          },
+          experiments: experimentFolders.map((folder: GirderFolder) => ({
+            id: folder._id,
+            name: folder.name,
+            group: group.name,
+            files: [],
+          })),
+        };
+      } catch {
+        return { workspace: { id: group._id, name: group.name, collectionId: collection._id }, experiments: [] as Experiment[] };
+      }
+    }));
+
+    const loadedGroups = workspaceResults.map((result) => result.workspace);
+    const loadedExperiments = workspaceResults.flatMap((result) => result.experiments);
+    setGroups(loadedGroups);
+    setExperiments(loadedExperiments);
+    setActiveId(loadedExperiments[0]?.id ?? "");
+    setExperimentGroup((selected) => loadedGroups.some((group) => group.name === selected && group.collectionId)
+      ? selected
+      : loadedGroups.find((group) => group.collectionId)?.name ?? "",
+    );
+  }
+
+  async function connectToServer() {
+    setIsConnecting(true);
+    setApiError("");
+    try {
+      const user = await authenticate();
+      await loadWorkspace();
+      setCurrentUser(user);
+      setIsConnected(true);
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : "Could not connect to the server.");
+    } finally {
+      setIsConnecting(false);
+    }
+  }
+
+  async function disconnectFromServer() {
+    try {
+      await logout();
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : "Could not sign out.");
+    }
+    setCurrentUser(null);
+    setIsConnected(false);
+    setGroups([]);
+    setExperiments([]);
+    setActiveId("");
+    setApiError("");
+  }
+
+  useEffect(() => {
+    if (autoConnectStartedRef.current) return;
+    autoConnectStartedRef.current = true;
+    void connectToServer();
   }, []);
 
   function addFiles(fileList: FileList | File[]) {
@@ -209,21 +275,37 @@ export default function Home() {
     URL.revokeObjectURL(url);
   }
 
-  function createExperiment(event: FormEvent<HTMLFormElement>) {
+  async function createExperiment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = experimentName.trim();
-    if (!name) return;
-    const experiment: Experiment = {
-      id: `exp-${Date.now()}`,
-      name,
-      group: experimentGroup,
-      files: [],
-    };
-    setExperiments((current) => [...current, experiment]);
-    setActiveId(experiment.id);
-    setSearch("");
-    setExperimentName("");
-    setDialogOpen(false);
+    const targetGroup = groups.find((group) => group.name === experimentGroup);
+    if (!name || !targetGroup?.collectionId) {
+      setApiError("This group does not have a matching collection on the server.");
+      return;
+    }
+
+    setApiError("");
+    try {
+      let parentId = targetGroup.experimentsFolderId;
+      if (!parentId) {
+        const experimentsFolder = await createFolder("collection", targetGroup.collectionId, "experiments");
+        parentId = experimentsFolder._id;
+        setGroups((current) => current.map((group) => group.id === targetGroup.id
+          ? { ...group, experimentsFolderId: parentId }
+          : group,
+        ));
+      }
+
+      const folder = await createFolder("folder", parentId, name);
+      const experiment: Experiment = { id: folder._id, name: folder.name, group: targetGroup.name, files: [] };
+      setExperiments((current) => [...current, experiment]);
+      setActiveId(experiment.id);
+      setSearch("");
+      setExperimentName("");
+      setDialogOpen(false);
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : "Could not create the experiment folder.");
+    }
   }
 
   return (
@@ -275,8 +357,16 @@ export default function Home() {
             <h1>HIV-SOMAL Experiment Manager</h1>
           </div>
           <div className="account-controls">
-            <Avatar />
-            <Button className="login-button" variant="secondary"><span className="login-symbol">↗</span> Sign in</Button>
+            {currentUser && <Avatar label={currentUser.login ?? currentUser.email ?? "Connected user"} />}
+            <Button
+              className="login-button"
+              variant="secondary"
+              onClick={() => { void (isConnected ? disconnectFromServer() : connectToServer()); }}
+              disabled={isConnecting}
+            >
+              <span className="login-symbol">{isConnected ? "↙" : "↗"}</span>
+              {isConnecting ? "Connecting..." : isConnected ? "Sign out" : "Sign in"}
+            </Button>
             <div className="mode-control" role="group" aria-label="Preview role">
               <button type="button" className={!adminMode ? "selected" : ""} onClick={() => setAdminMode(false)}>User</button>
               <button type="button" className={adminMode ? "selected admin-selected" : ""} onClick={() => setAdminMode(true)}>Admin</button>
@@ -285,6 +375,7 @@ export default function Home() {
         </header>
 
         <div className="content-area">
+          {apiError && <div className="api-error" role="alert">{apiError}</div>}
           <div className="experiment-heading-row">
             <div>
               <div className="experiment-kicker"><span className="group-tag">{activeExperiment.group}</span><span>EXPERIMENT</span></div>
@@ -394,7 +485,11 @@ export default function Home() {
               <Input id="experiment-name" autoFocus value={experimentName} onChange={(event) => setExperimentName(event.target.value)} placeholder="e.g. Viral Load Follow-up" required />
               <label className="form-label group-label" htmlFor="experiment-group">Research group</label>
               <select id="experiment-group" className="input select-input" value={experimentGroup} onChange={(event) => setExperimentGroup(event.target.value)}>
-                {groups.map((group) => <option key={group} value={group}>{group}</option>)}
+                {groups.map((group) => (
+                  <option key={group.id} value={group.name} disabled={!group.collectionId}>
+                    {group.name}{group.collectionId ? "" : " (collection missing)"}
+                  </option>
+                ))}
               </select>
               <div className="dialog-actions">
                 <Button type="button" variant="secondary" onClick={() => setDialogOpen(false)}>Cancel</Button>
