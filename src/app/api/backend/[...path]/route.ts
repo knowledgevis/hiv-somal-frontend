@@ -11,6 +11,10 @@ function isAllowed(path: string[], method: string) {
   if (joinedPath === "user/authentication") return method === "GET" || method === "DELETE";
   if (joinedPath === "group" || joinedPath === "collection") return method === "GET";
   if (joinedPath === "folder") return method === "GET" || method === "POST";
+  if (joinedPath === "item") return method === "GET" || method === "POST";
+  if (path.length === 3 && path[0] === "item" && path[2] === "files") return method === "GET";
+  if (joinedPath === "file") return method === "POST";
+  if (path.length === 3 && path[0] === "file" && path[2] === "download") return method === "GET";
   return false;
 }
 
@@ -27,6 +31,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
   const isLogout = path.join("/") === "user/authentication" && request.method === "DELETE";
   const token = request.cookies.get("girderToken")?.value;
   const contentType = request.headers.get("content-type");
+  const range = request.headers.get("range");
   if (isLogin) {
     const username = process.env.GIRDER_USERNAME;
     const password = process.env.GIRDER_PASSWORD;
@@ -38,6 +43,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
     headers.set("Girder-Token", token);
   }
   if (contentType) headers.set("Content-Type", contentType);
+  if (range) headers.set("Range", range);
 
   try {
     const upstream = await fetch(target, {
@@ -72,8 +78,10 @@ async function proxy(request: NextRequest, context: RouteContext) {
     }
 
     const responseHeaders = new Headers();
-    const upstreamContentType = upstream.headers.get("content-type");
-    if (upstreamContentType) responseHeaders.set("Content-Type", upstreamContentType);
+    for (const header of ["content-type", "content-disposition", "content-length", "content-range", "accept-ranges"]) {
+      const value = upstream.headers.get(header);
+      if (value) responseHeaders.set(header, value);
+    }
     const response = new NextResponse(upstream.body, { status: upstream.status, headers: responseHeaders });
     if (isLogout) response.cookies.delete("girderToken");
     return response;

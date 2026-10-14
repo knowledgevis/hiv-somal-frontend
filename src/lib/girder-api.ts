@@ -16,6 +16,23 @@ export type GirderFolder = {
   size?: number;
 };
 
+export type GirderItem = {
+  _id: string;
+  name: string;
+};
+
+export type GirderFile = {
+  _id: string;
+  name: string;
+  size: number;
+  created?: string;
+};
+
+export function getFileDownloadUrl(fileId: string) {
+  const query = new URLSearchParams({ contentDisposition: "attachment" });
+  return `/api/backend/file/${encodeURIComponent(fileId)}/download?${query}`;
+}
+
 type RequestOptions = {
   method?: "GET" | "POST";
   query?: Record<string, string>;
@@ -82,4 +99,63 @@ export function createFolder(parentType: "collection" | "folder", parentId: stri
   body.set("name", name);
 
   return girderRequest<GirderFolder>("folder", { method: "POST", body });
+}
+
+export function createItem(folderId: string, name: string) {
+  return girderRequest<GirderItem>("item", {
+    method: "POST",
+    query: { folderId, name },
+  });
+}
+
+export function listItems(folderId: string) {
+  return girderRequest<GirderItem[]>("item", {
+    query: { folderId, limit: "500", offset: "0", sort: "name", sortdir: "1" },
+  });
+}
+
+export function listItemFiles(itemId: string) {
+  return girderRequest<GirderFile[]>(`item/${encodeURIComponent(itemId)}/files`, {
+    query: { limit: "500", offset: "0", sort: "name", sortdir: "1" },
+  });
+}
+
+export function uploadItemFile(
+  itemId: string,
+  file: File,
+  onProgress: (loaded: number, total: number) => void,
+) {
+  const query = new URLSearchParams({
+    parentType: "item",
+    parentId: itemId,
+    name: file.name,
+    size: String(file.size),
+    mimeType: file.type || "application/octet-stream",
+  });
+
+  return new Promise<GirderFile>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/backend/file?${query}`);
+    request.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress(event.loaded, event.total);
+    });
+    request.addEventListener("load", () => {
+      let response: GirderFile & { message?: string };
+      try {
+        response = JSON.parse(request.responseText);
+      } catch {
+        reject(new Error("The server returned an invalid upload response."));
+        return;
+      }
+      if (request.status < 200 || request.status >= 300) {
+        reject(new Error(response.message ?? `Upload failed (${request.status}).`));
+        return;
+      }
+      resolve(response);
+    });
+    request.addEventListener("error", () => reject(new Error("The file upload could not reach the server.")));
+    request.addEventListener("abort", () => reject(new Error("The file upload was cancelled.")));
+    request.send(file);
+  });
 }

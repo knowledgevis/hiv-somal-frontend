@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { authenticate, createFolder, listChildFolders, listCollections, listGroups, logout } from "../lib/girder-api";
+import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroups, listItemFiles, listItems, logout, uploadItemFile } from "../lib/girder-api";
 import type { GirderCollection, GirderFolder, GirderGroup } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
@@ -12,7 +12,6 @@ type ExperimentFile = {
   bytes: number;
   uploadedAt: string;
   kind: FileKind;
-  browserFile?: File;
 };
 
 type Experiment = {
@@ -100,6 +99,7 @@ export default function Home() {
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [apiError, setApiError] = useState("");
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [adminMode, setAdminMode] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
@@ -109,7 +109,6 @@ export default function Home() {
   const [experimentName, setExperimentName] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const uploadTimerRef = useRef<number | null>(null);
   const autoConnectStartedRef = useRef(false);
 
   const activeExperiment = experiments.find((experiment) => experiment.id === activeId) ?? {
@@ -129,10 +128,6 @@ export default function Home() {
     (sum, experiment) => sum + experiment.files.reduce((experimentSum, file) => experimentSum + file.bytes, 0),
     0,
   );
-
-  useEffect(() => () => {
-    if (uploadTimerRef.current !== null) window.clearInterval(uploadTimerRef.current);
-  }, []);
 
   async function loadWorkspace() {
     const [serverGroups, collections] = await Promise.all([listGroups(), listCollections()]);
@@ -216,46 +211,105 @@ export default function Home() {
     void connectToServer();
   }, []);
 
-  function addFiles(fileList: FileList | File[]) {
-    const selectedFiles = Array.from(fileList);
-    if (!selectedFiles.length || !activeExperiment) return;
+  useEffect(() => {
+    if (!isConnected || !activeId) {
+      setIsLoadingFiles(false);
+      return;
+    }
 
-    const newFiles: ExperimentFile[] = selectedFiles.map((file) => ({
-      id: `upload-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      name: file.name,
-      bytes: file.size,
-      uploadedAt: new Date().toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" }),
-      kind: classifyFile(file.name),
-      browserFile: file,
-    }));
-
-    setExperiments((current) => current.map((experiment) =>
-      experiment.id === activeId ? { ...experiment, files: [...newFiles, ...experiment.files] } : experiment,
+    let cancelled = false;
+    setIsLoadingFiles(true);
+    setExperiments((current) => current.map((experiment) => experiment.id === activeId
+      ? { ...experiment, files: [] }
+      : experiment,
     ));
-    setUploadProgress(8);
-    if (uploadTimerRef.current !== null) window.clearInterval(uploadTimerRef.current);
-    uploadTimerRef.current = window.setInterval(() => {
-      setUploadProgress((current) => {
-        if (current === null) return null;
-        if (current >= 100) {
-          if (uploadTimerRef.current !== null) window.clearInterval(uploadTimerRef.current);
-          uploadTimerRef.current = null;
-          return null;
+
+    async function loadExperimentFiles() {
+      try {
+        const items = await listItems(activeId);
+        const fileGroups = await Promise.all(items.map((item) => listItemFiles(item._id)));
+        const files: ExperimentFile[] = fileGroups.flat().map((file) => ({
+          id: file._id,
+          name: file.name,
+          bytes: file.size,
+          uploadedAt: file.created
+            ? new Date(file.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
+            : "Unknown date",
+          kind: classifyFile(file.name),
+        }));
+
+        if (!cancelled) {
+          setExperiments((current) => current.map((experiment) => experiment.id === activeId
+            ? { ...experiment, files }
+            : experiment,
+          ));
         }
-        return Math.min(current + 18, 100);
-      });
-    }, 140);
+      } catch (error) {
+        if (!cancelled) setApiError(error instanceof Error ? error.message : "Could not load experiment files.");
+      } finally {
+        if (!cancelled) setIsLoadingFiles(false);
+      }
+    }
+
+    void loadExperimentFiles();
+    return () => { cancelled = true; };
+  }, [activeId, isConnected]);
+
+  async function addFiles(fileList: FileList | File[]) {
+    const selectedFiles = Array.from(fileList);
+    if (!selectedFiles.length) return;
+    if (!isConnected || !activeExperiment.id) {
+      setApiError("Connect to the server and select an experiment before uploading files.");
+      return;
+    }
+
+    setApiError("");
+    setUploadProgress(0);
+    const fileWeights = selectedFiles.map((file) => Math.max(file.size, 1));
+    const totalWeight = fileWeights.reduce((sum, weight) => sum + weight, 0);
+    let completedWeight = 0;
+
+    for (const [index, file] of selectedFiles.entries()) {
+      try {
+        const item = await createItem(activeExperiment.id, file.name);
+        const uploadedFile = await uploadItemFile(item._id, file, (loaded, total) => {
+          const fileProgress = total > 0 ? loaded / total : 0;
+          setUploadProgress(Math.round(((completedWeight + fileWeights[index] * fileProgress) / totalWeight) * 100));
+        });
+        const uploadedAt = uploadedFile.created
+          ? new Date(uploadedFile.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
+          : new Date().toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" });
+        const fileRecord: ExperimentFile = {
+          id: uploadedFile._id,
+          name: uploadedFile.name,
+          bytes: uploadedFile.size,
+          uploadedAt,
+          kind: classifyFile(uploadedFile.name),
+        };
+        setExperiments((current) => current.map((experiment) => experiment.id === activeId
+          ? { ...experiment, files: [fileRecord, ...experiment.files] }
+          : experiment,
+        ));
+        completedWeight += fileWeights[index];
+        setUploadProgress(Math.round((completedWeight / totalWeight) * 100));
+      } catch (error) {
+        setApiError(error instanceof Error ? error.message : `Could not upload ${file.name}.`);
+        break;
+      }
+    }
+
+    setUploadProgress(null);
   }
 
   function handleFileInput(event: ChangeEvent<HTMLInputElement>) {
-    if (event.target.files) addFiles(event.target.files);
+    if (event.target.files) void addFiles(event.target.files);
     event.target.value = "";
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setIsDragging(false);
-    addFiles(event.dataTransfer.files);
+    void addFiles(event.dataTransfer.files);
   }
 
   function deleteFile(fileId: string) {
@@ -266,13 +320,10 @@ export default function Home() {
   }
 
   function downloadFile(file: ExperimentFile) {
-    const contents = file.browserFile ?? new Blob([`Local demo file: ${file.name}\n`], { type: "text/plain" });
-    const url = URL.createObjectURL(contents);
     const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = file.browserFile ? file.name : `${file.name}.demo.txt`;
+    anchor.href = getFileDownloadUrl(file.id);
+    anchor.download = file.name;
     anchor.click();
-    URL.revokeObjectURL(url);
   }
 
   async function createExperiment(event: FormEvent<HTMLFormElement>) {
@@ -448,7 +499,9 @@ export default function Home() {
             </div>
           </div>
 
-          {visibleFiles.length > 0 ? (
+          {isLoadingFiles ? (
+            <div className="empty-state"><span>Loading files...</span></div>
+          ) : visibleFiles.length > 0 ? (
             <div className={`file-collection ${layout === "list" ? "list-layout" : ""}`}>
               {visibleFiles.map((file) => (
                 <Card className="file-card" key={file.id}>
