@@ -178,6 +178,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .dialog-header h2 { margin: 6px 0 0; font: 700 20px "Manrope", sans-serif; }
 .dialog-close { width: 28px; height: 28px; color: #7f8b85; font-size: 20px; }
 .dialog-description { margin: 10px 0 21px; color: #77847d; font-size: 11px; line-height: 1.6; }
+.login-error { margin-top: 11px; padding: 9px 10px; border: 1px solid #f0d2ce; border-radius: 5px; background: #fff4f2; color: #a4423b; font-size: 11px; line-height: 1.5; }
 .form-label { display: block; margin-bottom: 7px; color: #3f4d46; font-size: 10px; font-weight: 700; }
 .group-label { margin-top: 16px; }
 .select-input { height: 38px; padding: 0 10px; }

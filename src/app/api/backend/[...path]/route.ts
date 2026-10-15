@@ -8,7 +8,7 @@ type RouteContext = {
 
 function isAllowed(path: string[], method: string) {
   const joinedPath = path.join("/");
-  if (joinedPath === "user/authentication") return method === "GET" || method === "DELETE";
+  if (joinedPath === "user/authentication") return method === "POST" || method === "DELETE";
   if (joinedPath === "group" || joinedPath === "collection") return method === "GET";
   if (joinedPath === "folder") return method === "GET" || method === "POST";
   if (joinedPath === "item") return method === "GET" || method === "POST";
@@ -27,18 +27,18 @@ async function proxy(request: NextRequest, context: RouteContext) {
   const target = new URL(`${apiRoot}/${path.map(encodeURIComponent).join("/")}`);
   target.search = request.nextUrl.search;
   const headers = new Headers();
-  const isLogin = path.join("/") === "user/authentication" && request.method === "GET";
+  const isLogin = path.join("/") === "user/authentication" && request.method === "POST";
   const isLogout = path.join("/") === "user/authentication" && request.method === "DELETE";
   const token = request.cookies.get("girderToken")?.value;
   const contentType = request.headers.get("content-type");
   const range = request.headers.get("range");
+  const credentials = isLogin ? await request.json().catch(() => null) : null;
   if (isLogin) {
-    const username = process.env.GIRDER_USERNAME;
-    const password = process.env.GIRDER_PASSWORD;
-    if (!username || !password) {
-      return NextResponse.json({ message: "Set GIRDER_USERNAME and GIRDER_PASSWORD in .env.local." }, { status: 503 });
+    if (typeof credentials?.username !== "string" || typeof credentials?.password !== "string"
+      || !credentials.username.trim() || !credentials.password) {
+      return NextResponse.json({ message: "Enter both your login and password." }, { status: 400 });
     }
-    headers.set("Authorization", `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`);
+    headers.set("Authorization", `Basic ${Buffer.from(`${credentials.username.trim()}:${credentials.password}`).toString("base64")}`);
   } else if (token) {
     headers.set("Girder-Token", token);
   }
@@ -47,9 +47,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
 
   try {
     const upstream = await fetch(target, {
-      method: request.method,
+      method: isLogin ? "GET" : request.method,
       headers,
-      body: request.method === "GET" ? undefined : await request.arrayBuffer(),
+      body: isLogin || request.method === "GET" ? undefined : await request.arrayBuffer(),
       cache: "no-store",
     });
 
@@ -66,7 +66,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
       }
 
       if (loginPayload && typeof loginPayload === "object") delete loginPayload.authToken;
-      const response = NextResponse.json(loginPayload ?? {});
+      const response = NextResponse.json(loginPayload?.user ?? {});
       response.cookies.set("girderToken", returnedToken, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",

@@ -100,6 +100,10 @@ export default function Home() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [apiError, setApiError] = useState("");
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+  const [loginDialogOpen, setLoginDialogOpen] = useState(false);
+  const [loginName, setLoginName] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
   const [adminMode, setAdminMode] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
@@ -109,7 +113,6 @@ export default function Home() {
   const [experimentName, setExperimentName] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const autoConnectStartedRef = useRef(false);
 
   const activeExperiment = experiments.find((experiment) => experiment.id === activeId) ?? {
     id: "",
@@ -176,16 +179,28 @@ export default function Home() {
     );
   }
 
-  async function connectToServer() {
+  async function connectToServer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const username = loginName.trim();
+    if (!username || !loginPassword) return;
+
     setIsConnecting(true);
     setApiError("");
+    setLoginError("");
     try {
-      const user = await authenticate();
-      await loadWorkspace();
+      const user = await authenticate(username, loginPassword);
       setCurrentUser(user);
       setIsConnected(true);
+      setLoginDialogOpen(false);
+      setLoginPassword("");
+      try {
+        await loadWorkspace();
+      } catch (error) {
+        setApiError(error instanceof Error ? error.message : "Signed in, but could not load the workspace.");
+      }
     } catch (error) {
-      setApiError(error instanceof Error ? error.message : "Could not connect to the server.");
+      setLoginError(error instanceof Error ? error.message : "Could not sign in. Please try again.");
+      setLoginPassword("");
     } finally {
       setIsConnecting(false);
     }
@@ -204,12 +219,6 @@ export default function Home() {
     setActiveId("");
     setApiError("");
   }
-
-  useEffect(() => {
-    if (autoConnectStartedRef.current) return;
-    autoConnectStartedRef.current = true;
-    void connectToServer();
-  }, []);
 
   useEffect(() => {
     if (!isConnected || !activeId) {
@@ -412,7 +421,10 @@ export default function Home() {
             <Button
               className="login-button"
               variant="secondary"
-              onClick={() => { void (isConnected ? disconnectFromServer() : connectToServer()); }}
+              onClick={() => {
+                if (isConnected) void disconnectFromServer();
+                else { setLoginError(""); setLoginDialogOpen(true); }
+              }}
               disabled={isConnecting}
             >
               <span className="login-symbol">{isConnected ? "↙" : "↗"}</span>
@@ -524,6 +536,29 @@ export default function Home() {
         </div>
         <footer className="main-footer"><span>HIV-SOMAL Experiment Manager</span><span>Local preview <i /> Data is stored in this session only</span></footer>
       </main>
+
+      {loginDialogOpen && (
+        <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setLoginDialogOpen(false); }}>
+          <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="login-dialog-title">
+            <div className="dialog-header">
+              <div><span className="dialog-kicker">HIV-SOMAL WORKSPACE</span><h2 id="login-dialog-title">Sign in</h2></div>
+              <Button variant="quiet" className="dialog-close" onClick={() => setLoginDialogOpen(false)} aria-label="Close sign-in dialog">×</Button>
+            </div>
+            <p className="dialog-description">Use your server account to access your groups and experiments.</p>
+            <form onSubmit={connectToServer}>
+              <label className="form-label" htmlFor="login-name">Login</label>
+              <Input id="login-name" autoFocus autoComplete="username" value={loginName} onChange={(event) => setLoginName(event.target.value)} required />
+              <label className="form-label group-label" htmlFor="login-password">Password</label>
+              <Input id="login-password" type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required />
+              {loginError && <div className="login-error" role="alert">{loginError}</div>}
+              <div className="dialog-actions">
+                <Button type="button" variant="secondary" onClick={() => setLoginDialogOpen(false)}>Cancel</Button>
+                <Button type="submit" variant="primary" disabled={isConnecting}>{isConnecting ? "Signing in..." : "Sign in"}</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {dialogOpen && (
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialogOpen(false); }}>

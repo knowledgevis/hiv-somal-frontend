@@ -57,12 +57,18 @@ async function girderRequest<T>(path: string, options: RequestOptions = {}): Pro
   return responseBody as T;
 }
 
-export async function authenticate() {
+export async function authenticate(username: string, password: string) {
   const response = await fetch("/api/backend/user/authentication", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
     cache: "no-store",
   });
   const user = await response.json().catch(() => null);
   if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("That login and password did not match. Please try again.");
+    }
     throw new Error(typeof user?.message === "string" ? user.message : `Sign-in failed (${response.status})`);
   }
 
