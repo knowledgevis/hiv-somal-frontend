@@ -6,6 +6,16 @@ type RouteContext = {
   params: Promise<{ path: string[] }>;
 };
 
+function clearGirderCookies(response: NextResponse) {
+  response.cookies.set("girderToken", "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/backend",
+    maxAge: 0,
+  });
+}
+
 function isAllowed(path: string[], method: string) {
   const joinedPath = path.join("/");
   if (joinedPath === "user/authentication") return method === "POST" || method === "DELETE";
@@ -59,6 +69,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
       const returnedToken = upstream.headers.get("girder-token")
         ?? (typeof authToken === "string" ? authToken : authToken?.token);
       if (!upstream.ok) {
+        if (loginPayload && typeof loginPayload === "object") delete loginPayload.authToken;
         return NextResponse.json(loginPayload ?? { message: "Sign-in failed." }, { status: upstream.status });
       }
       if (typeof returnedToken !== "string" || !returnedToken) {
@@ -83,10 +94,12 @@ async function proxy(request: NextRequest, context: RouteContext) {
       if (value) responseHeaders.set(header, value);
     }
     const response = new NextResponse(upstream.body, { status: upstream.status, headers: responseHeaders });
-    if (isLogout) response.cookies.delete("girderToken");
+    if (isLogout) clearGirderCookies(response);
     return response;
   } catch {
-    return NextResponse.json({ message: "Could not reach the HyperPath API server." }, { status: 502 });
+    const response = NextResponse.json({ message: "Could not reach the HyperPath API server." }, { status: 502 });
+    if (isLogout) clearGirderCookies(response);
+    return response;
   }
 }
 

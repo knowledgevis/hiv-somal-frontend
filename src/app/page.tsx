@@ -550,7 +550,7 @@ export default function Home() {
               <Input id="login-name" autoFocus autoComplete="username" value={loginName} onChange={(event) => setLoginName(event.target.value)} required />
               <label className="form-label group-label" htmlFor="login-password">Password</label>
               <Input id="login-password" type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} required />
-              {loginError && <div className="login-error" role="alert">{loginError}</div>}
+              {loginError && <div className="auth-error" role="alert">{loginError}</div>}
               <div className="dialog-actions">
                 <Button type="button" variant="secondary" onClick={() => setLoginDialogOpen(false)}>Cancel</Button>
                 <Button type="submit" variant="primary" disabled={isConnecting}>{isConnecting ? "Signing in..." : "Sign in"}</Button>
