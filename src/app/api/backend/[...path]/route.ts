@@ -20,7 +20,9 @@ function isAllowed(path: string[], method: string) {
   const joinedPath = path.join("/");
   if (joinedPath === "user/authentication") return method === "POST" || method === "DELETE";
   if (joinedPath === "group" || joinedPath === "collection") return method === "GET";
+  if (path.length === 3 && path[0] === "group" && path[2] === "member") return method === "GET";
   if (joinedPath === "folder") return method === "GET" || method === "POST";
+  if (path.length === 2 && path[0] === "folder") return method === "PUT";
   if (joinedPath === "item") return method === "GET" || method === "POST";
   if (path.length === 3 && path[0] === "item" && path[2] === "files") return method === "GET";
   if (joinedPath === "file") return method === "POST";

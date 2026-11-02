@@ -3,6 +3,15 @@ export type GirderGroup = {
   name: string;
 };
 
+export type GirderUser = {
+  _id?: string;
+  login?: string;
+  email?: string;
+  name?: string;
+  firstName?: string;
+  lastName?: string;
+};
+
 export type GirderCollection = {
   _id: string;
   name: string;
@@ -34,7 +43,7 @@ export function getFileDownloadUrl(fileId: string) {
 }
 
 type RequestOptions = {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT";
   query?: Record<string, string>;
   body?: FormData;
 };
@@ -86,6 +95,12 @@ export function listGroups() {
   });
 }
 
+export function listGroupMembers(groupId: string) {
+  return girderRequest<GirderUser[]>(`group/${encodeURIComponent(groupId)}/member`, {
+    query: { limit: "500", offset: "0", sort: "login", sortdir: "1" },
+  });
+}
+
 export function listCollections() {
   return girderRequest<GirderCollection[]>("collection", {
     query: { limit: "500", offset: "0", sort: "name", sortdir: "1" },
@@ -105,6 +120,13 @@ export function createFolder(parentType: "collection" | "folder", parentId: stri
   body.set("name", name);
 
   return girderRequest<GirderFolder>("folder", { method: "POST", body });
+}
+
+export function renameFolder(folderId: string, name: string) {
+  return girderRequest<GirderFolder>(`folder/${encodeURIComponent(folderId)}`, {
+    method: "PUT",
+    query: { name },
+  });
 }
 
 export function createItem(folderId: string, name: string) {

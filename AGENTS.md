@@ -25,7 +25,6 @@ If the user is not an admin (or the switch is set to user and not admin), then p
 
  The Admin interface will also Include a "+" button on the Left Panel to create a new experiment (opens a shadcn Dialog with an input field for the bucket name and a selection box for the group the experiment belongs to).
 
- Please seed the selection box with the hard-coded values "Duke","UCLA", and "Pitt" as options for now. Later we will get all this information from the backend server.
 
 ## Tech Stack
 
@@ -39,7 +38,6 @@ If the user is not an admin (or the switch is set to user and not admin), then p
 UX/UI Directives:
 - Use shadcn/ui primitives explicitly (Card, Button, Dialog/Modal, DropdownMenu, Input, Progress, Avatar).
 - Keep the design clean, minimalist, dark-mode first or crisp light mode using standard Tailwind semantic tokens (e.g., bg-background, text-foreground, border-input).
-- Since we are vibe coding, mock the state locally using React hooks (`useState`) for buckets and files so the UI is immediately interactive and ready for me to wire up to a backend later.
 
 Provide the complete, clean code for the main page (`page.tsx`) and any local sub-components. Do not abbreviate or leave placeholders.
 
@@ -53,8 +51,12 @@ Provide the complete, clean code for the main page (`page.tsx`) and any local su
 TBD 
 
 ## Git and Change Management
-TBD
+The remote repository is at https://github.com/knowledgevis/HI-SOMAL-UI/. Don't automatically perform git pushes, but you may commit and push when asked to.
 
 ## Security and Sensitive Data
 
 All user information, experiment names, and uploaded files will be managed by the backend service
+
+## The backend service
+
+User accounts, file storage, and permissions are managed by a girder service defined by the GIRDER_API_ROOT variable in .env.local 

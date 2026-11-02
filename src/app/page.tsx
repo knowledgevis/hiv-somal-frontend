@@ -1,8 +1,8 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroups, listItemFiles, listItems, logout, uploadItemFile } from "../lib/girder-api";
-import type { GirderCollection, GirderFolder, GirderGroup } from "../lib/girder-api";
+import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, uploadItemFile } from "../lib/girder-api";
+import type { GirderCollection, GirderFolder, GirderGroup, GirderUser } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
 
@@ -47,6 +47,15 @@ function getKindLabel(kind: FileKind) {
   if (kind === "image") return "IMG";
   if (kind === "document") return "DOC";
   return "FILE";
+}
+
+function isAdminAccount(user: GirderUser) {
+  const identities = [
+    user.login,
+    user.name,
+    `${user.firstName ?? ""} ${user.lastName ?? ""}`,
+  ].map((identity) => identity?.trim().toLowerCase()).filter(Boolean);
+  return identities.some((identity) => identity === "admin" || identity === "admin admin");
 }
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
@@ -95,7 +104,8 @@ export default function Home() {
   const [groups, setGroups] = useState<GroupWorkspace[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [activeId, setActiveId] = useState("");
-  const [currentUser, setCurrentUser] = useState<{ login?: string; email?: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<GirderUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [apiError, setApiError] = useState("");
@@ -104,12 +114,12 @@ export default function Home() {
   const [loginName, setLoginName] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [adminMode, setAdminMode] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [search, setSearch] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingExperimentId, setEditingExperimentId] = useState<string | null>(null);
   const [experimentName, setExperimentName] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -177,6 +187,7 @@ export default function Home() {
       ? selected
       : loadedGroups.find((group) => group.collectionId)?.name ?? "",
     );
+    return serverGroups;
   }
 
   async function connectToServer(event: FormEvent<HTMLFormElement>) {
@@ -194,9 +205,21 @@ export default function Home() {
       setLoginDialogOpen(false);
       setLoginPassword("");
       try {
-        await loadWorkspace();
+        const availableGroups = await loadWorkspace();
+        let adminPrivileges = isAdminAccount(user);
+        const adminGroup = availableGroups.find((group) => group.name.toLowerCase() === "hiv-somal admins");
+        if (adminGroup && user._id) {
+          try {
+            const members = await listGroupMembers(adminGroup._id);
+            adminPrivileges ||= members.some((member) => member._id === user._id);
+          } catch {
+            adminPrivileges = isAdminAccount(user);
+          }
+        }
+        setIsAdmin(adminPrivileges);
       } catch (error) {
         setApiError(error instanceof Error ? error.message : "Signed in, but could not load the workspace.");
+        setIsAdmin(isAdminAccount(user));
       }
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : "Could not sign in. Please try again.");
@@ -214,6 +237,7 @@ export default function Home() {
     }
     setCurrentUser(null);
     setIsConnected(false);
+    setIsAdmin(false);
     setGroups([]);
     setExperiments([]);
     setActiveId("");
@@ -335,9 +359,37 @@ export default function Home() {
     anchor.click();
   }
 
+  function openCreateExperimentDialog() {
+    setEditingExperimentId(null);
+    setExperimentName("");
+    setDialogOpen(true);
+  }
+
+  function openEditExperimentDialog(experiment: Experiment) {
+    setEditingExperimentId(experiment.id);
+    setExperimentName(experiment.name);
+    setDialogOpen(true);
+  }
+
   async function createExperiment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = experimentName.trim();
+    if (editingExperimentId) {
+      try {
+        const renamed = await renameFolder(editingExperimentId, name);
+        setExperiments((current) => current.map((experiment) => experiment.id === renamed._id
+          ? { ...experiment, name: renamed.name }
+          : experiment,
+        ));
+        setDialogOpen(false);
+        setEditingExperimentId(null);
+        setExperimentName("");
+      } catch (error) {
+        setApiError(error instanceof Error ? error.message : "Could not rename the experiment.");
+      }
+      return;
+    }
+
     const targetGroup = groups.find((group) => group.name === experimentGroup);
     if (!name || !targetGroup?.collectionId) {
       setApiError("This group does not have a matching collection on the server.");
@@ -381,23 +433,32 @@ export default function Home() {
 
         <div className="sidebar-section-title">
           <span>EXPERIMENTS</span>
-          {adminMode && <Button variant="quiet" className="add-experiment-button" onClick={() => setDialogOpen(true)} aria-label="Create experiment">+</Button>}
+          {isAdmin && <Button variant="quiet" className="add-experiment-button" onClick={openCreateExperimentDialog} aria-label="Create experiment">+</Button>}
         </div>
         <nav className="experiment-nav" aria-label="Experiments">
           {experiments.map((experiment) => (
-            <button
-              type="button"
-              className={`experiment-link ${experiment.id === activeId ? "active" : ""}`}
-              key={experiment.id}
-              onClick={() => { setActiveId(experiment.id); setSearch(""); }}
-            >
-              <span className="experiment-dot" />
-              <span className="experiment-link-copy">
-                <strong>{experiment.name}</strong>
-                <small>{experiment.group} <span aria-hidden="true">/</span> {experiment.files.length} files</small>
-              </span>
-              {experiment.id === activeId && <span className="active-indicator" aria-hidden="true">›</span>}
-            </button>
+            <div className="experiment-nav-item" key={experiment.id}>
+              <button
+                type="button"
+                className={`experiment-link ${experiment.id === activeId ? "active" : ""}`}
+                onClick={() => { setActiveId(experiment.id); setSearch(""); }}
+              >
+                <span className="experiment-dot" />
+                <span className="experiment-link-copy">
+                  <strong>{experiment.name}</strong>
+                  <small>{experiment.group} <span aria-hidden="true">/</span> {experiment.files.length} files</small>
+                </span>
+                {experiment.id === activeId && <span className="active-indicator" aria-hidden="true">›</span>}
+              </button>
+              {isAdmin && (
+                <details className="experiment-menu">
+                  <summary aria-label={`Actions for ${experiment.name}`} title="Experiment actions">...</summary>
+                  <div className="actions-menu">
+                    <button type="button" onClick={() => openEditExperimentDialog(experiment)}>Rename</button>
+                  </div>
+                </details>
+              )}
+            </div>
           ))}
         </nav>
 
@@ -430,10 +491,7 @@ export default function Home() {
               <span className="login-symbol">{isConnected ? "↙" : "↗"}</span>
               {isConnecting ? "Connecting..." : isConnected ? "Sign out" : "Sign in"}
             </Button>
-            <div className="mode-control" role="group" aria-label="Preview role">
-              <button type="button" className={!adminMode ? "selected" : ""} onClick={() => setAdminMode(false)}>User</button>
-              <button type="button" className={adminMode ? "selected admin-selected" : ""} onClick={() => setAdminMode(true)}>Admin</button>
-            </div>
+            <span className={`role-indicator ${isAdmin ? "admin-role" : ""}`}>{isAdmin ? "Admin" : "User"}</span>
           </div>
         </header>
 
@@ -445,7 +503,7 @@ export default function Home() {
               <h2>{activeExperiment.name}</h2>
               <p className="subheading">Files and records for this research workspace.</p>
             </div>
-            {adminMode && <Button variant="secondary" className="create-inline" onClick={() => setDialogOpen(true)}><span>+</span> New experiment</Button>}
+            {isAdmin && <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>}
           </div>
 
           <div className="summary-grid">
@@ -564,24 +622,26 @@ export default function Home() {
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialogOpen(false); }}>
           <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
             <div className="dialog-header">
-              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="dialog-title">Create experiment</h2></div>
+              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="dialog-title">{editingExperimentId ? "Rename experiment" : "Create experiment"}</h2></div>
               <Button variant="quiet" className="dialog-close" onClick={() => setDialogOpen(false)} aria-label="Close dialog">×</Button>
             </div>
-            <p className="dialog-description">Create a workspace for a new experiment and assign it to a group.</p>
+            <p className="dialog-description">{editingExperimentId ? "Update the experiment folder name." : "Create a workspace for a new experiment and assign it to a group."}</p>
             <form onSubmit={createExperiment}>
               <label className="form-label" htmlFor="experiment-name">Experiment name</label>
               <Input id="experiment-name" autoFocus value={experimentName} onChange={(event) => setExperimentName(event.target.value)} placeholder="e.g. Viral Load Follow-up" required />
-              <label className="form-label group-label" htmlFor="experiment-group">Research group</label>
-              <select id="experiment-group" className="input select-input" value={experimentGroup} onChange={(event) => setExperimentGroup(event.target.value)}>
-                {groups.map((group) => (
-                  <option key={group.id} value={group.name} disabled={!group.collectionId}>
-                    {group.name}{group.collectionId ? "" : " (collection missing)"}
-                  </option>
-                ))}
-              </select>
+              {!editingExperimentId && <>
+                <label className="form-label group-label" htmlFor="experiment-group">Research group</label>
+                <select id="experiment-group" className="input select-input" value={experimentGroup} onChange={(event) => setExperimentGroup(event.target.value)}>
+                  {groups.map((group) => (
+                    <option key={group.id} value={group.name} disabled={!group.collectionId}>
+                      {group.name}{group.collectionId ? "" : " (collection missing)"}
+                    </option>
+                  ))}
+                </select>
+              </>}
               <div className="dialog-actions">
                 <Button type="button" variant="secondary" onClick={() => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="primary">Create experiment</Button>
+                <Button type="submit" variant="primary">{editingExperimentId ? "Save changes" : "Create experiment"}</Button>
               </div>
             </form>
           </div>
