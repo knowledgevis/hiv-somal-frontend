@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, uploadItemFile } from "../lib/girder-api";
+import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, setFolderMetadata, uploadItemFile } from "../lib/girder-api";
 import type { GirderCollection, GirderFolder, GirderGroup, GirderUser } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
@@ -18,6 +18,8 @@ type Experiment = {
   id: string;
   name: string;
   group: string;
+  experimentNumber?: string;
+  description?: string;
   files: ExperimentFile[];
 };
 
@@ -121,6 +123,8 @@ export default function Home() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingExperimentId, setEditingExperimentId] = useState<string | null>(null);
   const [experimentName, setExperimentName] = useState("");
+  const [experimentNumber, setExperimentNumber] = useState("");
+  const [experimentDescription, setExperimentDescription] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -170,6 +174,8 @@ export default function Home() {
             id: folder._id,
             name: folder.name,
             group: group.name,
+            experimentNumber: typeof folder.meta?.experimentNumber === "string" ? folder.meta.experimentNumber : "",
+            description: typeof folder.meta?.description === "string" ? folder.meta.description : "",
             files: [],
           })),
         };
@@ -362,28 +368,39 @@ export default function Home() {
   function openCreateExperimentDialog() {
     setEditingExperimentId(null);
     setExperimentName("");
+    setExperimentNumber("");
+    setExperimentDescription("");
     setDialogOpen(true);
   }
 
   function openEditExperimentDialog(experiment: Experiment) {
     setEditingExperimentId(experiment.id);
     setExperimentName(experiment.name);
+    setExperimentNumber(experiment.experimentNumber ?? "");
+    setExperimentDescription(experiment.description ?? "");
     setDialogOpen(true);
   }
 
   async function createExperiment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = experimentName.trim();
+    const metadata = {
+      experimentNumber: experimentNumber.trim(),
+      description: experimentDescription.trim(),
+    };
     if (editingExperimentId) {
       try {
         const renamed = await renameFolder(editingExperimentId, name);
+        await setFolderMetadata(editingExperimentId, metadata);
         setExperiments((current) => current.map((experiment) => experiment.id === renamed._id
-          ? { ...experiment, name: renamed.name }
+          ? { ...experiment, name: renamed.name, ...metadata }
           : experiment,
         ));
         setDialogOpen(false);
         setEditingExperimentId(null);
         setExperimentName("");
+        setExperimentNumber("");
+        setExperimentDescription("");
       } catch (error) {
         setApiError(error instanceof Error ? error.message : "Could not rename the experiment.");
       }
@@ -409,11 +426,14 @@ export default function Home() {
       }
 
       const folder = await createFolder("folder", parentId, name);
-      const experiment: Experiment = { id: folder._id, name: folder.name, group: targetGroup.name, files: [] };
+  await setFolderMetadata(folder._id, metadata);
+  const experiment: Experiment = { id: folder._id, name: folder.name, group: targetGroup.name, ...metadata, files: [] };
       setExperiments((current) => [...current, experiment]);
       setActiveId(experiment.id);
       setSearch("");
       setExperimentName("");
+      setExperimentNumber("");
+      setExperimentDescription("");
       setDialogOpen(false);
     } catch (error) {
       setApiError(error instanceof Error ? error.message : "Could not create the experiment folder.");
@@ -451,10 +471,10 @@ export default function Home() {
                 {experiment.id === activeId && <span className="active-indicator" aria-hidden="true">›</span>}
               </button>
               {isAdmin && (
-                <details className="experiment-menu">
+                <details className="experiment-menu" onMouseLeave={(event) => { event.currentTarget.open = false; }}>
                   <summary aria-label={`Actions for ${experiment.name}`} title="Experiment actions">...</summary>
                   <div className="actions-menu">
-                    <button type="button" onClick={() => openEditExperimentDialog(experiment)}>Rename</button>
+                    <button type="button" onClick={() => openEditExperimentDialog(experiment)}>Edit</button>
                   </div>
                 </details>
               )}
@@ -491,22 +511,39 @@ export default function Home() {
               <span className="login-symbol">{isConnected ? "↙" : "↗"}</span>
               {isConnecting ? "Connecting..." : isConnected ? "Sign out" : "Sign in"}
             </Button>
-            <span className={`role-indicator ${isAdmin ? "admin-role" : ""}`}>{isAdmin ? "Admin" : "User"}</span>
+            {isAdmin && <span className="role-indicator admin-role">Admin</span>}
           </div>
         </header>
 
         <div className="content-area">
-          {apiError && <div className="api-error" role="alert">{apiError}</div>}
-          <div className="experiment-heading-row">
-            <div>
-              <div className="experiment-kicker"><span className="group-tag">{activeExperiment.group}</span><span>EXPERIMENT</span></div>
-              <h2>{activeExperiment.name}</h2>
-              <p className="subheading">Files and records for this research workspace.</p>
-            </div>
-            {isAdmin && <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>}
-          </div>
+          {!currentUser ? (
+            <section className="welcome-panel" aria-label="Welcome">
+              <p>Welcome to the HIV-SOMAL experimental data archive. Please login for access to upload datafiles to the experiment records. Thank you for your contributions to this joint research project.</p>
+            </section>
+          ) : (
+            <>
+              {apiError && <div className="api-error" role="alert">{apiError}</div>}
+              <div className="experiment-heading-row">
+                <div>
+                  <div className="experiment-kicker"><span className="group-tag">{activeExperiment.group}</span><span>EXPERIMENT</span></div>
+                  <h2>{activeExperiment.name}</h2>
+                  <p className="subheading">Files and records for this research workspace.</p>
+                </div>
+                {isAdmin && <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>}
+              </div>
 
-          <div className="summary-grid">
+              <div className="experiment-metadata">
+                <div className="metadata-number">
+                  <span>EXPERIMENT NUMBER</span>
+                  <strong>{activeExperiment.experimentNumber || "Not provided"}</strong>
+                </div>
+                <div className="metadata-description">
+                  <span>DESCRIPTION</span>
+                  <p>{activeExperiment.description || "No description provided."}</p>
+                </div>
+              </div>
+
+              <div className="summary-grid">
             <Card className="summary-card">
               <span className="summary-label">FILES IN EXPERIMENT</span>
               <div className="summary-value">{activeExperiment.files.length}<span className="summary-unit">files</span></div>
@@ -525,9 +562,9 @@ export default function Home() {
               <span className="summary-note">Most recent file added</span>
               <span className="summary-mark mark-blue" aria-hidden="true">U</span>
             </Card>
-          </div>
+              </div>
 
-          <Card className={`upload-card ${isDragging ? "is-dragging" : ""}`}>
+              <Card className={`upload-card ${isDragging ? "is-dragging" : ""}`}>
             <div
               className="drop-target"
               onDragEnter={(event) => { event.preventDefault(); setIsDragging(true); }}
@@ -550,9 +587,9 @@ export default function Home() {
                 <span>{uploadProgress}%</span>
               </div>
             )}
-          </Card>
+              </Card>
 
-          <div className="files-toolbar">
+              <div className="files-toolbar">
             <div className="files-title-group">
               <h3>Files <span>{activeExperiment.files.length}</span></h3>
               <span className="files-total">{formatBytes(totalBytes)} total</span>
@@ -567,9 +604,9 @@ export default function Home() {
                 <button type="button" className={layout === "list" ? "chosen" : ""} onClick={() => setLayout("list")} aria-label="List view" title="List view"><span className="list-glyph">☷</span></button>
               </div>
             </div>
-          </div>
+              </div>
 
-          {isLoadingFiles ? (
+              {isLoadingFiles ? (
             <div className="empty-state"><span>Loading files...</span></div>
           ) : visibleFiles.length > 0 ? (
             <div className={`file-collection ${layout === "list" ? "list-layout" : ""}`}>
@@ -590,6 +627,8 @@ export default function Home() {
               <strong>{activeExperiment.files.length === 0 ? "No files in this experiment" : "No matching files"}</strong>
               <span>{activeExperiment.files.length === 0 ? "Upload the first file to get started." : "Try another file name."}</span>
             </div>
+              )}
+            </>
           )}
         </div>
         <footer className="main-footer"><span>HIV-SOMAL Experiment Manager</span><span>Local preview <i /> Data is stored in this session only</span></footer>
@@ -622,13 +661,17 @@ export default function Home() {
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDialogOpen(false); }}>
           <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
             <div className="dialog-header">
-              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="dialog-title">{editingExperimentId ? "Rename experiment" : "Create experiment"}</h2></div>
+              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="dialog-title">{editingExperimentId ? "Edit experiment" : "Create experiment"}</h2></div>
               <Button variant="quiet" className="dialog-close" onClick={() => setDialogOpen(false)} aria-label="Close dialog">×</Button>
             </div>
-            <p className="dialog-description">{editingExperimentId ? "Update the experiment folder name." : "Create a workspace for a new experiment and assign it to a group."}</p>
+            <p className="dialog-description">{editingExperimentId ? "Update the experiment name, number, and description." : "Create a workspace for a new experiment and assign it to a group."}</p>
             <form onSubmit={createExperiment}>
               <label className="form-label" htmlFor="experiment-name">Experiment name</label>
               <Input id="experiment-name" autoFocus value={experimentName} onChange={(event) => setExperimentName(event.target.value)} placeholder="e.g. Viral Load Follow-up" required />
+              <label className="form-label group-label" htmlFor="experiment-number">Experiment Number</label>
+              <Input id="experiment-number" className="experiment-number-input" size={40} value={experimentNumber} onChange={(event) => setExperimentNumber(event.target.value)} />
+              <label className="form-label group-label" htmlFor="experiment-description">Description</label>
+              <textarea id="experiment-description" className="input description-input" rows={6} value={experimentDescription} onChange={(event) => setExperimentDescription(event.target.value)} />
               {!editingExperimentId && <>
                 <label className="form-label group-label" htmlFor="experiment-group">Research group</label>
                 <select id="experiment-group" className="input select-input" value={experimentGroup} onChange={(event) => setExperimentGroup(event.target.value)}>
@@ -641,7 +684,7 @@ export default function Home() {
               </>}
               <div className="dialog-actions">
                 <Button type="button" variant="secondary" onClick={() => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="primary">{editingExperimentId ? "Save changes" : "Create experiment"}</Button>
+                <Button type="submit" variant="primary">{editingExperimentId ? "Edit experiment" : "Create experiment"}</Button>
               </div>
             </form>
           </div>

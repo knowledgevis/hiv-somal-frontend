@@ -23,6 +23,7 @@ export type GirderFolder = {
   parentId: string;
   parentType: string;
   size?: number;
+  meta?: Record<string, unknown>;
 };
 
 export type GirderItem = {
@@ -45,7 +46,8 @@ export function getFileDownloadUrl(fileId: string) {
 type RequestOptions = {
   method?: "GET" | "POST" | "PUT";
   query?: Record<string, string>;
-  body?: FormData;
+  body?: BodyInit;
+  headers?: HeadersInit;
 };
 
 async function girderRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -53,6 +55,7 @@ async function girderRequest<T>(path: string, options: RequestOptions = {}): Pro
   const url = `/api/backend/${path}${query.size ? `?${query}` : ""}`;
   const response = await fetch(url, {
     method: options.method ?? "GET",
+    headers: options.headers,
     body: options.body,
     cache: "no-store",
   });
@@ -126,6 +129,14 @@ export function renameFolder(folderId: string, name: string) {
   return girderRequest<GirderFolder>(`folder/${encodeURIComponent(folderId)}`, {
     method: "PUT",
     query: { name },
+  });
+}
+
+export function setFolderMetadata(folderId: string, metadata: Record<string, string>) {
+  return girderRequest<GirderFolder>(`folder/${encodeURIComponent(folderId)}/metadata`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(metadata),
   });
 }
 

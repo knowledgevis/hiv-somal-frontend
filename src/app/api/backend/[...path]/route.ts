@@ -23,6 +23,7 @@ function isAllowed(path: string[], method: string) {
   if (path.length === 3 && path[0] === "group" && path[2] === "member") return method === "GET";
   if (joinedPath === "folder") return method === "GET" || method === "POST";
   if (path.length === 2 && path[0] === "folder") return method === "PUT";
+  if (path.length === 3 && path[0] === "folder" && path[2] === "metadata") return method === "PUT";
   if (joinedPath === "item") return method === "GET" || method === "POST";
   if (path.length === 3 && path[0] === "item" && path[2] === "files") return method === "GET";
   if (joinedPath === "file") return method === "POST";
@@ -107,4 +108,5 @@ async function proxy(request: NextRequest, context: RouteContext) {
 
 export const GET = proxy;
 export const POST = proxy;
+export const PUT = proxy;
 export const DELETE = proxy;
