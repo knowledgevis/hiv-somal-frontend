@@ -98,11 +98,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .welcome-panel { min-height: min(460px, 62vh); padding: 36px; display: grid; place-items: center; border: 1px solid #dfe7e2; border-left: 3px solid #6fa88d; border-radius: 7px; background: #fbfcfb; }
 .welcome-panel p { width: min(100%, 620px); margin: 0; color: #485750; text-align: center; font: 500 17px/1.8 "Manrope", sans-serif; }
 .experiment-heading-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+.admin-experiment-actions { min-width: 154px; display: grid; gap: 7px; }
 .experiment-kicker { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; color: #8a9691; font-size: 9px; font-weight: 700; letter-spacing: .9px; }
 .group-tag { padding: 4px 7px; border-radius: 4px; color: #5f6c66; background: #e9eeeb; font-size: 9px; letter-spacing: .2px; }
 .experiment-heading-row h2 { margin: 0; font: 700 25px "Manrope", sans-serif; letter-spacing: 0; }
 .subheading { margin: 6px 0 0; color: var(--ink-soft); font-size: 12px; }
 .create-inline { margin-bottom: 2px; }
+.admin-experiment-actions .create-inline { width: 100%; margin: 0; }
 .create-inline > span { font-size: 18px; line-height: 12px; }
 .experiment-metadata { display: grid; grid-template-columns: minmax(140px, .75fr) minmax(0, 2fr); gap: 20px; margin: -5px 0 20px; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .metadata-number > span, .metadata-description > span { display: block; color: #8c9892; font-size: 8px; font-weight: 700; letter-spacing: .8px; }
@@ -128,7 +130,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .upload-copy { min-width: 0; display: grid; gap: 4px; }
 .upload-copy strong { font-size: 12px; font-weight: 700; }
 .upload-copy > span { color: #7b8882; font-size: 10px; }
-.file-limit { margin-left: 7px; padding-left: 9px; border-left: 1px solid #dfe6e2; color: #9aa39f; }
 .browse-button { margin-left: auto; flex: none; font-size: 11px; }
 .upload-progress-row { padding: 10px 9px 2px; display: grid; grid-template-columns: 105px minmax(70px, 1fr) 34px; align-items: center; gap: 11px; color: #65736d; font-size: 10px; }
 .upload-progress-row > span:last-child { text-align: right; }
@@ -190,6 +191,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .dialog-header h2 { margin: 6px 0 0; font: 700 20px "Manrope", sans-serif; }
 .dialog-close { width: 28px; height: 28px; color: #7f8b85; font-size: 20px; }
 .dialog-description { margin: 10px 0 21px; color: #77847d; font-size: 11px; line-height: 1.6; }
+.field-help { display: block; margin-top: 6px; color: #89958f; font-size: 10px; line-height: 1.5; }
 .auth-error { margin-top: 11px; padding: 9px 10px; border: 1px solid #f0d2ce; border-radius: 5px; background: #fff4f2; color: #a4423b; font-size: 11px; line-height: 1.5; }
 .form-label { display: block; margin-bottom: 7px; color: #3f4d46; font-size: 10px; font-weight: 700; }
 .group-label { margin-top: 16px; }
@@ -239,7 +241,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .drop-target { padding: 14px; gap: 10px; }
   .upload-symbol { width: 33px; height: 33px; }
   .upload-copy > span { max-width: 230px; line-height: 1.5; }
-  .file-limit { display: block; margin: 3px 0 0; padding: 0; border: 0; }
   .browse-button { padding: 8px; font-size: 10px; }
   .main-footer { padding: 13px 18px; }
 }

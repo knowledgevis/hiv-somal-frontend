@@ -38,6 +38,13 @@ export type GirderFile = {
   created?: string;
 };
 
+type GirderUpload = {
+  _id?: string;
+  uploadId?: string;
+  file?: GirderFile;
+  message?: string;
+};
+
 export function getFileDownloadUrl(fileId: string) {
   const query = new URLSearchParams({ contentDisposition: "attachment" });
   return `/api/backend/file/${encodeURIComponent(fileId)}/download?${query}`;
@@ -85,6 +92,17 @@ export async function authenticate(username: string, password: string) {
   }
 
   return user;
+}
+
+export async function getCurrentUser() {
+  const response = await fetch("/api/backend/user/me", { cache: "no-store" });
+  if (response.status === 401 || response.status === 403) return null;
+
+  const user = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(typeof user?.message === "string" ? user.message : `Session check failed (${response.status})`);
+  }
+  return user as GirderUser;
 }
 
 export async function logout() {
@@ -196,5 +214,130 @@ export function uploadItemFile(
     request.addEventListener("error", () => reject(new Error("The file upload could not reach the server.")));
     request.addEventListener("abort", () => reject(new Error("The file upload was cancelled.")));
     request.send(file);
+  });
+}
+
+export async function uploadItemFileInChunks(
+  itemId: string,
+  file: File,
+  chunkSize: number,
+  onProgress: (loaded: number, total: number) => void,
+) {
+  const upload = await girderRequest<GirderUpload>("file", {
+    method: "POST",
+    query: {
+      parentType: "item",
+      parentId: itemId,
+      name: file.name,
+      size: String(file.size),
+      mimeType: file.type || "application/octet-stream",
+    },
+  });
+  const uploadId = upload._id ?? upload.uploadId;
+  if (!uploadId) throw new Error("The server did not return an upload ID.");
+
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const chunk = file.slice(offset, Math.min(offset + chunkSize, file.size));
+    await sendUploadChunk(uploadId, offset, chunk, file.type || "application/octet-stream", (loaded) => {
+      onProgress(Math.min(offset + loaded, file.size), file.size);
+    });
+  }
+
+  const completed = await completeFileUpload(uploadId);
+  if (completed.file?._id) return completed.file;
+  if (completed._id && completed._id !== uploadId) return completed as GirderFile;
+
+  const files = await listItemFiles(itemId);
+  const uploadedFile = files.find((entry) => entry.name === file.name && entry.size === file.size);
+  if (!uploadedFile) throw new Error("The server completed the upload but did not return its file record.");
+  return uploadedFile;
+}
+
+export async function appendUploadActivity(groupName: string, experimentNumber: string, fileName: string, chunkSize: number) {
+  if (groupName.trim().toLowerCase() === "hiv-somal admins") return;
+
+  const collections = await listCollections();
+  const administration = collections.find((collection) => collection.name.toLowerCase() === "administration");
+  if (!administration) throw new Error("The Administration collection was not found.");
+
+  let folders = await listChildFolders("collection", administration._id);
+  let uploadsFolder = folders.find((folder) => folder.name.toLowerCase() === "uploads");
+  if (!uploadsFolder) uploadsFolder = await createFolder("collection", administration._id, "Uploads");
+
+  const logName = `Uploads_${groupName}.log`;
+  const items = await listItems(uploadsFolder._id);
+  let logItem = items.find((item) => item.name === logName);
+  const cleanField = (value: string) => value.replace(/[\t\r\n]+/g, " ");
+  const line = `${new Date().toISOString()}\t${cleanField(groupName)}\t${cleanField(experimentNumber)}\t${cleanField(fileName)}\n`;
+
+  if (!logItem) logItem = await createItem(uploadsFolder._id, logName);
+
+  const logFiles = await listItemFiles(logItem._id);
+  const logFile = logFiles.find((file) => file.name === logName) ?? logFiles[0];
+  if (!logFile) {
+    await uploadItemFile(logItem._id, new File([line], logName, { type: "text/plain" }), () => {});
+    return;
+  }
+
+  const download = await fetch(getFileDownloadUrl(logFile._id), { cache: "no-store" });
+  if (!download.ok) throw new Error(`Could not read ${logName} (${download.status}).`);
+  const existingContents = await download.blob();
+  const updatedContents = new Blob([existingContents, line], { type: "text/plain" });
+  await replaceFileContentsInChunks(logFile._id, updatedContents, chunkSize);
+}
+
+async function replaceFileContentsInChunks(fileId: string, contents: Blob, chunkSize: number) {
+  const upload = await girderRequest<GirderUpload>(`file/${encodeURIComponent(fileId)}/contents`, {
+    method: "PUT",
+    query: { size: String(contents.size) },
+  });
+  const uploadId = upload._id ?? upload.uploadId;
+  if (!uploadId) throw new Error("The server did not return an upload ID for the activity log.");
+
+  for (let offset = 0; offset < contents.size; offset += chunkSize) {
+    await sendUploadChunk(uploadId, offset, contents.slice(offset, Math.min(offset + chunkSize, contents.size)), "text/plain", () => {});
+  }
+
+  await completeFileUpload(uploadId);
+}
+
+function completeFileUpload(uploadId: string) {
+  const body = new FormData();
+  body.set("uploadId", uploadId);
+  return girderRequest<GirderUpload>("file/completion", { method: "POST", body });
+}
+
+function sendUploadChunk(
+  uploadId: string,
+  offset: number,
+  chunk: Blob,
+  mimeType: string,
+  onProgress: (loaded: number) => void,
+) {
+  const query = new URLSearchParams({ uploadId, offset: String(offset) });
+  return new Promise<void>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/backend/file/chunk?${query}`);
+    request.setRequestHeader("Content-Type", mimeType);
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress(event.loaded);
+    });
+    request.addEventListener("load", () => {
+      if (request.status < 200 || request.status >= 300) {
+        let message = `Chunk upload failed (${request.status}).`;
+        try {
+          const response = JSON.parse(request.responseText);
+          if (typeof response.message === "string") message = response.message;
+        } catch {
+          // Keep the status-based error when the response is not JSON.
+        }
+        reject(new Error(message));
+        return;
+      }
+      resolve();
+    });
+    request.addEventListener("error", () => reject(new Error("The file chunk could not reach the server.")));
+    request.addEventListener("abort", () => reject(new Error("The file upload was cancelled.")));
+    request.send(chunk);
   });
 }

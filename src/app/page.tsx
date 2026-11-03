@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { authenticate, createFolder, createItem, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, setFolderMetadata, uploadItemFile } from "../lib/girder-api";
+import { appendUploadActivity, authenticate, createFolder, createItem, getCurrentUser, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, setFolderMetadata, uploadItemFile, uploadItemFileInChunks } from "../lib/girder-api";
 import type { GirderCollection, GirderFolder, GirderGroup, GirderUser } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
@@ -29,6 +29,9 @@ type GroupWorkspace = {
   collectionId?: string;
   experimentsFolderId?: string;
 };
+
+const DEFAULT_MAX_UPLOAD_SIZE_MB = 10;
+const MAX_UPLOAD_SIZE_STORAGE_KEY = "hiv-somal.max-upload-size-mb";
 
 function classifyFile(name: string): FileKind {
   const extension = name.split(".").pop()?.toLowerCase();
@@ -92,7 +95,7 @@ function Progress({ value }: { value: number }) {
 
 function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelete: () => void }) {
   return (
-    <details className="file-actions">
+    <details className="file-actions" onMouseLeave={(event) => { event.currentTarget.open = false; }}>
       <summary aria-label="File actions" title="File actions">...</summary>
       <div className="actions-menu">
         <button type="button" onClick={onDownload}>Download</button>
@@ -120,6 +123,10 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [maxUploadSizeMb, setMaxUploadSizeMb] = useState(DEFAULT_MAX_UPLOAD_SIZE_MB);
+  const [defaultsDialogOpen, setDefaultsDialogOpen] = useState(false);
+  const [maxUploadSizeInput, setMaxUploadSizeInput] = useState(String(DEFAULT_MAX_UPLOAD_SIZE_MB));
+  const [defaultsError, setDefaultsError] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingExperimentId, setEditingExperimentId] = useState<string | null>(null);
   const [experimentName, setExperimentName] = useState("");
@@ -127,6 +134,22 @@ export default function Home() {
   const [experimentDescription, setExperimentDescription] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sessionRestoreStartedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const savedValue = window.localStorage.getItem(MAX_UPLOAD_SIZE_STORAGE_KEY);
+      if (savedValue && /^\d+$/.test(savedValue)) {
+        const parsedValue = Number(savedValue);
+        if (Number.isSafeInteger(parsedValue) && Number.isSafeInteger(parsedValue * 1024 * 1024) && parsedValue > 0) {
+          setMaxUploadSizeMb(parsedValue);
+          setMaxUploadSizeInput(String(parsedValue));
+        }
+      }
+    } catch {
+      setDefaultsError("Upload defaults could not be loaded from this browser.");
+    }
+  }, []);
 
   const activeExperiment = experiments.find((experiment) => experiment.id === activeId) ?? {
     id: "",
@@ -196,6 +219,20 @@ export default function Home() {
     return serverGroups;
   }
 
+  async function getAdminPrivileges(user: GirderUser, availableGroups: GirderGroup[]) {
+    let adminPrivileges = isAdminAccount(user);
+    const adminGroup = availableGroups.find((group) => group.name.toLowerCase() === "hiv-somal admins");
+    if (adminGroup && user._id) {
+      try {
+        const members = await listGroupMembers(adminGroup._id);
+        adminPrivileges ||= members.some((member) => member._id === user._id);
+      } catch {
+        return adminPrivileges;
+      }
+    }
+    return adminPrivileges;
+  }
+
   async function connectToServer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const username = loginName.trim();
@@ -212,17 +249,7 @@ export default function Home() {
       setLoginPassword("");
       try {
         const availableGroups = await loadWorkspace();
-        let adminPrivileges = isAdminAccount(user);
-        const adminGroup = availableGroups.find((group) => group.name.toLowerCase() === "hiv-somal admins");
-        if (adminGroup && user._id) {
-          try {
-            const members = await listGroupMembers(adminGroup._id);
-            adminPrivileges ||= members.some((member) => member._id === user._id);
-          } catch {
-            adminPrivileges = isAdminAccount(user);
-          }
-        }
-        setIsAdmin(adminPrivileges);
+        setIsAdmin(await getAdminPrivileges(user, availableGroups));
       } catch (error) {
         setApiError(error instanceof Error ? error.message : "Signed in, but could not load the workspace.");
         setIsAdmin(isAdminAccount(user));
@@ -251,6 +278,80 @@ export default function Home() {
   }
 
   useEffect(() => {
+    if (sessionRestoreStartedRef.current) return;
+    sessionRestoreStartedRef.current = true;
+    let cancelled = false;
+
+    async function restoreSession() {
+      setIsConnecting(true);
+      try {
+        const user = await getCurrentUser();
+        if (!user || cancelled) return;
+
+        setCurrentUser(user);
+        setIsConnected(true);
+        try {
+          const availableGroups = await loadWorkspace();
+          const adminPrivileges = await getAdminPrivileges(user, availableGroups);
+          if (!cancelled) setIsAdmin(adminPrivileges);
+        } catch (error) {
+          if (!cancelled) {
+            setApiError(error instanceof Error ? error.message : "Could not restore the workspace.");
+            setIsAdmin(isAdminAccount(user));
+          }
+        }
+      } catch (error) {
+        if (!cancelled) setApiError(error instanceof Error ? error.message : "Could not check the saved session.");
+      } finally {
+        if (!cancelled) setIsConnecting(false);
+      }
+    }
+
+    void restoreSession();
+    return () => { cancelled = true; };
+  }, []);
+
+  function openDefaultsDialog() {
+    setMaxUploadSizeInput(String(maxUploadSizeMb));
+    setDefaultsError("");
+    setDefaultsDialogOpen(true);
+  }
+
+  function saveDefaults(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = maxUploadSizeInput.trim();
+    const parsedValue = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsedValue)
+      || parsedValue < 1 || !Number.isSafeInteger(parsedValue * 1024 * 1024)) {
+      setDefaultsError("Enter a positive whole number of megabytes, such as 10.");
+      return;
+    }
+
+    try {
+      window.localStorage.setItem(MAX_UPLOAD_SIZE_STORAGE_KEY, String(parsedValue));
+      setMaxUploadSizeMb(parsedValue);
+      setDefaultsDialogOpen(false);
+      setDefaultsError("");
+    } catch {
+      setDefaultsError("Could not save this default in the browser.");
+    }
+  }
+
+  async function fetchExperimentFiles(experimentId: string): Promise<ExperimentFile[]> {
+    const items = await listItems(experimentId);
+    const fileGroups = await Promise.all(items.map((item) => listItemFiles(item._id)));
+    return fileGroups.flat().map((file) => ({
+      id: file._id,
+      name: file.name,
+      bytes: file.size,
+      uploadedAt: file.created
+        ? new Date(file.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
+        : "Unknown date",
+      kind: classifyFile(file.name),
+    }));
+  }
+
+  useEffect(() => {
     if (!isConnected || !activeId) {
       setIsLoadingFiles(false);
       return;
@@ -265,17 +366,7 @@ export default function Home() {
 
     async function loadExperimentFiles() {
       try {
-        const items = await listItems(activeId);
-        const fileGroups = await Promise.all(items.map((item) => listItemFiles(item._id)));
-        const files: ExperimentFile[] = fileGroups.flat().map((file) => ({
-          id: file._id,
-          name: file.name,
-          bytes: file.size,
-          uploadedAt: file.created
-            ? new Date(file.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
-            : "Unknown date",
-          kind: classifyFile(file.name),
-        }));
+        const files = await fetchExperimentFiles(activeId);
 
         if (!cancelled) {
           setExperiments((current) => current.map((experiment) => experiment.id === activeId
@@ -307,14 +398,19 @@ export default function Home() {
     const fileWeights = selectedFiles.map((file) => Math.max(file.size, 1));
     const totalWeight = fileWeights.reduce((sum, weight) => sum + weight, 0);
     let completedWeight = 0;
+    let uploadedAny = false;
 
     for (const [index, file] of selectedFiles.entries()) {
       try {
         const item = await createItem(activeExperiment.id, file.name);
-        const uploadedFile = await uploadItemFile(item._id, file, (loaded, total) => {
+        const onProgress = (loaded: number, total: number) => {
           const fileProgress = total > 0 ? loaded / total : 0;
           setUploadProgress(Math.round(((completedWeight + fileWeights[index] * fileProgress) / totalWeight) * 100));
-        });
+        };
+        const chunkSize = maxUploadSizeMb * 1024 * 1024;
+        const uploadedFile = file.size > chunkSize
+          ? await uploadItemFileInChunks(item._id, file, chunkSize, onProgress)
+          : await uploadItemFile(item._id, file, onProgress);
         const uploadedAt = uploadedFile.created
           ? new Date(uploadedFile.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
           : new Date().toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" });
@@ -329,11 +425,31 @@ export default function Home() {
           ? { ...experiment, files: [fileRecord, ...experiment.files] }
           : experiment,
         ));
+        try {
+          await appendUploadActivity(activeExperiment.group, activeExperiment.experimentNumber || "Not provided", uploadedFile.name, chunkSize);
+        } catch (error) {
+          setApiError(error instanceof Error
+            ? `File uploaded, but its activity could not be recorded: ${error.message}`
+            : "File uploaded, but its activity could not be recorded.");
+        }
+        uploadedAny = true;
         completedWeight += fileWeights[index];
         setUploadProgress(Math.round((completedWeight / totalWeight) * 100));
       } catch (error) {
         setApiError(error instanceof Error ? error.message : `Could not upload ${file.name}.`);
         break;
+      }
+    }
+
+    if (uploadedAny) {
+      try {
+        const files = await fetchExperimentFiles(activeExperiment.id);
+        setExperiments((current) => current.map((experiment) => experiment.id === activeExperiment.id
+          ? { ...experiment, files }
+          : experiment,
+        ));
+      } catch (error) {
+        setApiError(error instanceof Error ? error.message : "Upload succeeded, but the file list could not be refreshed.");
       }
     }
 
@@ -529,7 +645,12 @@ export default function Home() {
                   <h2>{activeExperiment.name}</h2>
                   <p className="subheading">Files and records for this research workspace.</p>
                 </div>
-                {isAdmin && <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>}
+                {isAdmin && (
+                  <div className="admin-experiment-actions">
+                    <Button variant="secondary" onClick={openDefaultsDialog}>Set Defaults</Button>
+                    <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>
+                  </div>
+                )}
               </div>
 
               <div className="experiment-metadata">
@@ -576,7 +697,7 @@ export default function Home() {
               <span className="upload-symbol" aria-hidden="true">↑</span>
               <div className="upload-copy">
                 <strong>Drop files to upload</strong>
-                <span>or browse from your computer <span className="file-limit">Up to 50 MB per file</span></span>
+                <span>or browse from your computer</span>
               </div>
               <Button variant="secondary" className="browse-button" onClick={() => fileInputRef.current?.click()}>Browse files</Button>
             </div>
@@ -651,6 +772,37 @@ export default function Home() {
               <div className="dialog-actions">
                 <Button type="button" variant="secondary" onClick={() => setLoginDialogOpen(false)}>Cancel</Button>
                 <Button type="submit" variant="primary" disabled={isConnecting}>{isConnecting ? "Signing in..." : "Sign in"}</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {defaultsDialogOpen && (
+        <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDefaultsDialogOpen(false); }}>
+          <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="defaults-dialog-title">
+            <div className="dialog-header">
+              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="defaults-dialog-title">Set Defaults</h2></div>
+              <Button variant="quiet" className="dialog-close" onClick={() => setDefaultsDialogOpen(false)} aria-label="Close defaults dialog">×</Button>
+            </div>
+            <p className="dialog-description">Configure upload behavior for this browser.</p>
+            <form onSubmit={saveDefaults}>
+              <label className="form-label" htmlFor="max-upload-size">MAX_UPLOAD_SIZE (MB)</label>
+              <Input
+                id="max-upload-size"
+                autoFocus
+                type="text"
+                inputMode="numeric"
+                value={maxUploadSizeInput}
+                onChange={(event) => { setMaxUploadSizeInput(event.target.value); setDefaultsError(""); }}
+                aria-describedby="max-upload-size-help"
+                required
+              />
+              <span className="field-help" id="max-upload-size-help">Files larger than this value are uploaded in chunks.</span>
+              {defaultsError && <div className="auth-error" role="alert">{defaultsError}</div>}
+              <div className="dialog-actions">
+                <Button type="button" variant="secondary" onClick={() => setDefaultsDialogOpen(false)}>Cancel</Button>
+                <Button type="submit" variant="primary">Save</Button>
               </div>
             </form>
           </div>

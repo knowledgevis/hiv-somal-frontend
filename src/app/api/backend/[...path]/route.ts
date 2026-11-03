@@ -19,6 +19,7 @@ function clearGirderCookies(response: NextResponse) {
 function isAllowed(path: string[], method: string) {
   const joinedPath = path.join("/");
   if (joinedPath === "user/authentication") return method === "POST" || method === "DELETE";
+  if (joinedPath === "user/me") return method === "GET";
   if (joinedPath === "group" || joinedPath === "collection") return method === "GET";
   if (path.length === 3 && path[0] === "group" && path[2] === "member") return method === "GET";
   if (joinedPath === "folder") return method === "GET" || method === "POST";
@@ -27,7 +28,9 @@ function isAllowed(path: string[], method: string) {
   if (joinedPath === "item") return method === "GET" || method === "POST";
   if (path.length === 3 && path[0] === "item" && path[2] === "files") return method === "GET";
   if (joinedPath === "file") return method === "POST";
+  if ((joinedPath === "file/chunk" || joinedPath === "file/completion") && method === "POST") return true;
   if (path.length === 3 && path[0] === "file" && path[2] === "download") return method === "GET";
+  if (path.length === 3 && path[0] === "file" && path[2] === "contents") return method === "PUT";
   return false;
 }
 
@@ -79,6 +82,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
         return NextResponse.json({ message: "The server did not return an authentication token." }, { status: 502 });
       }
 
+      const tokenExpires = authToken && typeof authToken === "object" && typeof authToken.expires === "string"
+        ? Date.parse(authToken.expires)
+        : Number.NaN;
       if (loginPayload && typeof loginPayload === "object") delete loginPayload.authToken;
       const response = NextResponse.json(loginPayload?.user ?? {});
       response.cookies.set("girderToken", returnedToken, {
@@ -86,7 +92,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
         path: "/api/backend",
-        maxAge: 60 * 60 * 8,
+        ...(Number.isFinite(tokenExpires) ? { expires: new Date(tokenExpires) } : {}),
       });
       return response;
     }
