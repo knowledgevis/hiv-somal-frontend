@@ -94,10 +94,28 @@ function Progress({ value }: { value: number }) {
 }
 
 function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelete: () => void }) {
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  function cancelClose() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function scheduleClose() {
+    cancelClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      if (menuRef.current) menuRef.current.open = false;
+      closeTimerRef.current = null;
+    }, 350);
+  }
+
   return (
-    <details className="file-actions" onMouseLeave={(event) => { event.currentTarget.open = false; }}>
+    <details ref={menuRef} className="file-actions" onMouseLeave={scheduleClose}>
       <summary aria-label="File actions" title="File actions">...</summary>
-      <div className="actions-menu">
+      <div className="actions-menu" onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>
         <button type="button" onClick={onDownload}>Download</button>
         <button type="button" className="danger-action" onClick={onDelete}>Delete</button>
       </div>
@@ -752,7 +770,7 @@ export default function Home() {
             </>
           )}
         </div>
-        <footer className="main-footer"><span>HIV-SOMAL Experiment Manager</span><span>Local preview <i /> Data is stored in this session only</span></footer>
+        <footer className="main-footer"><span>HIV-SOMAL Experiment Manager</span></footer>
       </main>
 
       {loginDialogOpen && (

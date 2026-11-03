@@ -243,10 +243,6 @@ export async function uploadItemFileInChunks(
     });
   }
 
-  const completed = await completeFileUpload(uploadId);
-  if (completed.file?._id) return completed.file;
-  if (completed._id && completed._id !== uploadId) return completed as GirderFile;
-
   const files = await listItemFiles(itemId);
   const uploadedFile = files.find((entry) => entry.name === file.name && entry.size === file.size);
   if (!uploadedFile) throw new Error("The server completed the upload but did not return its file record.");
@@ -298,13 +294,6 @@ async function replaceFileContentsInChunks(fileId: string, contents: Blob, chunk
     await sendUploadChunk(uploadId, offset, contents.slice(offset, Math.min(offset + chunkSize, contents.size)), "text/plain", () => {});
   }
 
-  await completeFileUpload(uploadId);
-}
-
-function completeFileUpload(uploadId: string) {
-  const body = new FormData();
-  body.set("uploadId", uploadId);
-  return girderRequest<GirderUpload>("file/completion", { method: "POST", body });
 }
 
 function sendUploadChunk(
