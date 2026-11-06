@@ -273,7 +273,9 @@ export default function Home() {
           },
           experiments: experimentFolders.map((folder: GirderFolder) => ({
             id: folder._id,
-            name: folder.name,
+            name: typeof folder.meta?.experimentName === "string" && folder.meta.experimentName
+              ? folder.meta.experimentName
+              : folder.name,
             group: group.name,
             experimentNumber: typeof folder.meta?.experimentNumber === "string" ? folder.meta.experimentNumber : "",
             description: typeof folder.meta?.description === "string" ? folder.meta.description : "",
@@ -643,13 +645,19 @@ export default function Home() {
   async function createExperiment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = experimentName.trim();
+    const number = experimentNumber.trim();
+    if (!name || !number) {
+      setApiError("Enter both an experiment name and experiment number.");
+      return;
+    }
     const metadata = {
-      experimentNumber: experimentNumber.trim(),
+      experimentName: name,
+      experimentNumber: number,
       description: experimentDescription.trim(),
     };
     if (editingExperimentId) {
       try {
-        const renamed = await renameFolder(editingExperimentId, name);
+        const renamed = await renameFolder(editingExperimentId, number);
         await setFolderMetadata(editingExperimentId, metadata);
         setExperiments((current) => current.map((experiment) => experiment.id === renamed._id
           ? { ...experiment, name: renamed.name, ...metadata }
@@ -684,9 +692,9 @@ export default function Home() {
         ));
       }
 
-      const folder = await createFolder("folder", parentId, name);
+      const folder = await createFolder("folder", parentId, number);
   await setFolderMetadata(folder._id, metadata);
-  const experiment: Experiment = { id: folder._id, name: folder.name, group: targetGroup.name, ...metadata, files: [] };
+      const experiment: Experiment = { id: folder._id, name, group: targetGroup.name, experimentNumber: number, description: metadata.description, files: [] };
       setExperiments((current) => [...current, experiment]);
       setActiveId(experiment.id);
       setSearch("");
