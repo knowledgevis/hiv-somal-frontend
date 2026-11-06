@@ -177,6 +177,32 @@ export function listItemFiles(itemId: string) {
   });
 }
 
+export async function readUploadLogs() {
+  const collections = await listCollections();
+  const administration = collections.find((collection) => collection.name.toLowerCase() === "administration");
+  if (!administration) throw new Error("The Administration collection was not found.");
+
+  const folders = await listChildFolders("collection", administration._id);
+  const uploadsFolder = folders.find((folder) => folder.name.toLowerCase() === "uploads");
+  if (!uploadsFolder) return "";
+
+  const logItems = (await listItems(uploadsFolder._id))
+    .filter((item) => item.name.startsWith("Uploads_") && item.name.endsWith(".log"))
+    .sort((left, right) => left.name.localeCompare(right.name));
+
+  const logs = await Promise.all(logItems.map(async (item) => {
+    const files = await listItemFiles(item._id);
+    const file = files.find((entry) => entry.name === item.name) ?? files[0];
+    if (!file) return "";
+
+    const response = await fetch(getFileDownloadUrl(file._id), { cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not read ${item.name} (${response.status}).`);
+    return await response.text();
+  }));
+
+  return logs.filter(Boolean).join("");
+}
+
 export function uploadItemFile(
   itemId: string,
   file: File,

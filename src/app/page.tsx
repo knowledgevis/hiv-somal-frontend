@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { appendUploadActivity, authenticate, createFolder, createItem, getCurrentUser, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, renameFolder, setFolderMetadata, uploadItemFile, uploadItemFileInChunks } from "../lib/girder-api";
+import { appendUploadActivity, authenticate, createFolder, createItem, getCurrentUser, getFileDownloadUrl, listChildFolders, listCollections, listGroupMembers, listGroups, listItemFiles, listItems, logout, readUploadLogs, renameFolder, setFolderMetadata, uploadItemFile, uploadItemFileInChunks } from "../lib/girder-api";
 import type { GirderCollection, GirderFolder, GirderGroup, GirderUser } from "../lib/girder-api";
 
 type FileKind = "pdf" | "image" | "document" | "other";
@@ -12,6 +12,12 @@ type ExperimentFile = {
   bytes: number;
   uploadedAt: string;
   kind: FileKind;
+  relativePath?: string;
+};
+
+type UploadCandidate = {
+  file: File;
+  relativePath: string;
 };
 
 type Experiment = {
@@ -61,6 +67,26 @@ function isAdminAccount(user: GirderUser) {
     `${user.firstName ?? ""} ${user.lastName ?? ""}`,
   ].map((identity) => identity?.trim().toLowerCase()).filter(Boolean);
   return identities.some((identity) => identity === "admin" || identity === "admin admin");
+}
+
+async function readDroppedEntry(entry: FileSystemEntry, parentPath = ""): Promise<UploadCandidate[]> {
+  const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+  if (entry.isFile) {
+    const fileEntry = entry as FileSystemFileEntry;
+    const file = await new Promise<File>((resolve, reject) => fileEntry.file(resolve, reject));
+    return [{ file, relativePath }];
+  }
+
+  if (!entry.isDirectory) return [];
+  const reader = (entry as FileSystemDirectoryEntry).createReader();
+  const entries: FileSystemEntry[] = [];
+  while (true) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) break;
+    entries.push(...batch);
+  }
+  const nested = await Promise.all(entries.map((child) => readDroppedEntry(child, relativePath)));
+  return nested.flat();
 }
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
@@ -123,6 +149,35 @@ function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelet
   );
 }
 
+function ExperimentActions({ experimentName, onEdit }: { experimentName: string; onEdit: () => void }) {
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  function cancelClose() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function scheduleClose() {
+    cancelClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      if (menuRef.current) menuRef.current.open = false;
+      closeTimerRef.current = null;
+    }, 350);
+  }
+
+  return (
+    <details ref={menuRef} className="experiment-menu" onMouseLeave={scheduleClose}>
+      <summary aria-label={`Actions for ${experimentName}`} title="Experiment actions">...</summary>
+      <div className="actions-menu" onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>
+        <button type="button" onClick={onEdit}>Edit</button>
+      </div>
+    </details>
+  );
+}
+
 export default function Home() {
   const [groups, setGroups] = useState<GroupWorkspace[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
@@ -145,6 +200,10 @@ export default function Home() {
   const [defaultsDialogOpen, setDefaultsDialogOpen] = useState(false);
   const [maxUploadSizeInput, setMaxUploadSizeInput] = useState(String(DEFAULT_MAX_UPLOAD_SIZE_MB));
   const [defaultsError, setDefaultsError] = useState("");
+  const [uploadLogsOpen, setUploadLogsOpen] = useState(false);
+  const [uploadLogsText, setUploadLogsText] = useState("");
+  const [uploadLogsLoading, setUploadLogsLoading] = useState(false);
+  const [uploadLogsError, setUploadLogsError] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingExperimentId, setEditingExperimentId] = useState<string | null>(null);
   const [experimentName, setExperimentName] = useState("");
@@ -152,6 +211,7 @@ export default function Home() {
   const [experimentDescription, setExperimentDescription] = useState("");
   const [experimentGroup, setExperimentGroup] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const sessionRestoreStartedRef = useRef(false);
 
   useEffect(() => {
@@ -355,10 +415,27 @@ export default function Home() {
     }
   }
 
-  async function fetchExperimentFiles(experimentId: string): Promise<ExperimentFile[]> {
-    const items = await listItems(experimentId);
+  async function showUploadLogs() {
+    setDefaultsDialogOpen(false);
+    setUploadLogsOpen(true);
+    setUploadLogsLoading(true);
+    setUploadLogsError("");
+    try {
+      setUploadLogsText(await readUploadLogs());
+    } catch (error) {
+      setUploadLogsError(error instanceof Error ? error.message : "Could not load upload logs.");
+    } finally {
+      setUploadLogsLoading(false);
+    }
+  }
+
+  async function fetchExperimentFiles(folderId: string, relativeDirectory = ""): Promise<ExperimentFile[]> {
+    const [items, childFolders] = await Promise.all([
+      listItems(folderId),
+      listChildFolders("folder", folderId),
+    ]);
     const fileGroups = await Promise.all(items.map((item) => listItemFiles(item._id)));
-    return fileGroups.flat().map((file) => ({
+    const files = fileGroups.flat().map((file) => ({
       id: file._id,
       name: file.name,
       bytes: file.size,
@@ -366,7 +443,32 @@ export default function Home() {
         ? new Date(file.created).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
         : "Unknown date",
       kind: classifyFile(file.name),
+      relativePath: relativeDirectory ? `${relativeDirectory}/${file.name}` : file.name,
     }));
+    const nestedFiles = await Promise.all(childFolders.map((folder) =>
+      fetchExperimentFiles(folder._id, relativeDirectory ? `${relativeDirectory}/${folder.name}` : folder.name),
+    ));
+    return [...files, ...nestedFiles.flat()];
+  }
+
+  async function resolveUploadFolder(experimentId: string, relativePath: string, folderCache: Map<string, string>) {
+    const segments = relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
+    const folderNames = segments.slice(0, -1);
+    let parentId = experimentId;
+
+    for (const folderName of folderNames) {
+      const cacheKey = `${parentId}/${folderName}`;
+      let folderId = folderCache.get(cacheKey);
+      if (!folderId) {
+        const children = await listChildFolders("folder", parentId);
+        const existingFolder = children.find((folder) => folder.name === folderName);
+        folderId = existingFolder?._id ?? (await createFolder("folder", parentId, folderName))._id;
+        folderCache.set(cacheKey, folderId);
+      }
+      parentId = folderId;
+    }
+
+    return parentId;
   }
 
   useEffect(() => {
@@ -403,9 +505,8 @@ export default function Home() {
     return () => { cancelled = true; };
   }, [activeId, isConnected]);
 
-  async function addFiles(fileList: FileList | File[]) {
-    const selectedFiles = Array.from(fileList);
-    if (!selectedFiles.length) return;
+  async function addFiles(candidates: UploadCandidate[]) {
+    if (!candidates.length) return;
     if (!isConnected || !activeExperiment.id) {
       setApiError("Connect to the server and select an experiment before uploading files.");
       return;
@@ -413,14 +514,17 @@ export default function Home() {
 
     setApiError("");
     setUploadProgress(0);
-    const fileWeights = selectedFiles.map((file) => Math.max(file.size, 1));
+    const fileWeights = candidates.map(({ file }) => Math.max(file.size, 1));
     const totalWeight = fileWeights.reduce((sum, weight) => sum + weight, 0);
     let completedWeight = 0;
     let uploadedAny = false;
+    const folderCache = new Map<string, string>();
 
-    for (const [index, file] of selectedFiles.entries()) {
+    for (const [index, candidate] of candidates.entries()) {
+      const { file, relativePath } = candidate;
       try {
-        const item = await createItem(activeExperiment.id, file.name);
+        const destinationFolderId = await resolveUploadFolder(activeExperiment.id, relativePath, folderCache);
+        const item = await createItem(destinationFolderId, file.name);
         const onProgress = (loaded: number, total: number) => {
           const fileProgress = total > 0 ? loaded / total : 0;
           setUploadProgress(Math.round(((completedWeight + fileWeights[index] * fileProgress) / totalWeight) * 100));
@@ -438,13 +542,14 @@ export default function Home() {
           bytes: uploadedFile.size,
           uploadedAt,
           kind: classifyFile(uploadedFile.name),
+          relativePath,
         };
         setExperiments((current) => current.map((experiment) => experiment.id === activeId
           ? { ...experiment, files: [fileRecord, ...experiment.files] }
           : experiment,
         ));
         try {
-          await appendUploadActivity(activeExperiment.group, activeExperiment.experimentNumber || "Not provided", uploadedFile.name, chunkSize);
+          await appendUploadActivity(activeExperiment.group, activeExperiment.experimentNumber || "Not provided", relativePath, chunkSize);
         } catch (error) {
           setApiError(error instanceof Error
             ? `File uploaded, but its activity could not be recorded: ${error.message}`
@@ -475,14 +580,34 @@ export default function Home() {
   }
 
   function handleFileInput(event: ChangeEvent<HTMLInputElement>) {
-    if (event.target.files) void addFiles(event.target.files);
+    if (event.target.files) {
+      void addFiles(Array.from(event.target.files).map((file) => ({
+        file,
+        relativePath: file.webkitRelativePath || file.name,
+      })));
+    }
     event.target.value = "";
   }
 
-  function handleDrop(event: DragEvent<HTMLDivElement>) {
+  async function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setIsDragging(false);
-    void addFiles(event.dataTransfer.files);
+    const dataTransferItems = Array.from(event.dataTransfer.items);
+    const entries = dataTransferItems
+      .filter((item) => item.kind === "file")
+      .map((item) => item.webkitGetAsEntry?.())
+      .filter((entry): entry is FileSystemEntry => entry !== null && entry !== undefined);
+
+    try {
+      if (entries.length) {
+        const files = await Promise.all(entries.map((entry) => readDroppedEntry(entry)));
+        void addFiles(files.flat());
+      } else {
+        void addFiles(Array.from(event.dataTransfer.files).map((file) => ({ file, relativePath: file.name })));
+      }
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : "Could not read the dropped folder.");
+    }
   }
 
   function deleteFile(fileId: string) {
@@ -599,19 +724,13 @@ export default function Home() {
               >
                 <span className="experiment-dot" />
                 <span className="experiment-link-copy">
-                  <strong>{experiment.name}</strong>
-                  <small>{experiment.group} <span aria-hidden="true">/</span> {experiment.files.length} files</small>
+                  <strong>{experiment.experimentNumber || "No number"}</strong>
+                  <small className="experiment-name">{experiment.name}</small>
+                  <small className="experiment-context">{experiment.group} <span aria-hidden="true">/</span> {experiment.files.length} files</small>
                 </span>
                 {experiment.id === activeId && <span className="active-indicator" aria-hidden="true">›</span>}
               </button>
-              {isAdmin && (
-                <details className="experiment-menu" onMouseLeave={(event) => { event.currentTarget.open = false; }}>
-                  <summary aria-label={`Actions for ${experiment.name}`} title="Experiment actions">...</summary>
-                  <div className="actions-menu">
-                    <button type="button" onClick={() => openEditExperimentDialog(experiment)}>Edit</button>
-                  </div>
-                </details>
-              )}
+              {isAdmin && <ExperimentActions experimentName={experiment.name} onEdit={() => openEditExperimentDialog(experiment)} />}
             </div>
           ))}
         </nav>
@@ -652,7 +771,7 @@ export default function Home() {
         <div className="content-area">
           {!currentUser ? (
             <section className="welcome-panel" aria-label="Welcome">
-              <p>Welcome to the HIV-SOMAL experimental data archive. Please login for access to upload datafiles to the experiment records. Thank you for your contributions to this joint research project.</p>
+              <p>Welcome to the HIV-SOMAL experiment data archive. Please login for access to upload datafiles to the experiment records. Thank you for your contributions to this joint research project.</p>
             </section>
           ) : (
             <>
@@ -665,7 +784,7 @@ export default function Home() {
                 </div>
                 {isAdmin && (
                   <div className="admin-experiment-actions">
-                    <Button variant="secondary" onClick={openDefaultsDialog}>Set Defaults</Button>
+                    <Button variant="secondary" onClick={openDefaultsDialog}>Admin Panel</Button>
                     <Button variant="secondary" className="create-inline" onClick={openCreateExperimentDialog}><span>+</span> New experiment</Button>
                   </div>
                 )}
@@ -712,12 +831,24 @@ export default function Home() {
               onDrop={handleDrop}
             >
               <input ref={fileInputRef} type="file" multiple className="visually-hidden" onChange={handleFileInput} aria-label="Choose files to upload" />
+              <input ref={folderInputRef} type="file" multiple className="visually-hidden" onChange={handleFileInput} aria-label="Choose a folder to upload" />
               <span className="upload-symbol" aria-hidden="true">↑</span>
               <div className="upload-copy">
                 <strong>Drop files to upload</strong>
                 <span>or browse from your computer</span>
               </div>
-              <Button variant="secondary" className="browse-button" onClick={() => fileInputRef.current?.click()}>Browse files</Button>
+              <div className="upload-actions">
+                <Button variant="secondary" className="browse-button" onClick={() => fileInputRef.current?.click()}>Browse files</Button>
+                <Button
+                  variant="secondary"
+                  className="browse-button"
+                  onClick={() => {
+                    folderInputRef.current?.setAttribute("webkitdirectory", "");
+                    folderInputRef.current?.setAttribute("directory", "");
+                    folderInputRef.current?.click();
+                  }}
+                >Browse folder</Button>
+              </div>
             </div>
             {uploadProgress !== null && (
               <div className="upload-progress-row">
@@ -756,7 +887,10 @@ export default function Home() {
                     <FileActions onDownload={() => downloadFile(file)} onDelete={() => deleteFile(file.id)} />
                   </div>
                   <div className="file-name" title={file.name}>{file.name}</div>
-                  <div className="file-meta"><span>{formatBytes(file.bytes)}</span><span className="meta-separator" /><span>{file.uploadedAt}</span></div>
+                  <div className="file-meta">
+                    {file.relativePath?.includes("/") && <><span className="file-location" title={file.relativePath}>{file.relativePath.slice(0, file.relativePath.lastIndexOf("/"))}</span><span className="meta-separator" /></>}
+                    <span>{formatBytes(file.bytes)}</span><span className="meta-separator" /><span>{file.uploadedAt}</span>
+                  </div>
                 </Card>
               ))}
             </div>
@@ -800,10 +934,11 @@ export default function Home() {
         <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDefaultsDialogOpen(false); }}>
           <div className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="defaults-dialog-title">
             <div className="dialog-header">
-              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="defaults-dialog-title">Set Defaults</h2></div>
+              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="defaults-dialog-title">Admin Panel</h2></div>
               <Button variant="quiet" className="dialog-close" onClick={() => setDefaultsDialogOpen(false)} aria-label="Close defaults dialog">×</Button>
             </div>
             <p className="dialog-description">Configure upload behavior for this browser.</p>
+            <Button type="button" variant="secondary" className="display-logs-button" onClick={() => { void showUploadLogs(); }}>Display Upload Logs</Button>
             <form onSubmit={saveDefaults}>
               <label className="form-label" htmlFor="max-upload-size">MAX_UPLOAD_SIZE (MB)</label>
               <Input
@@ -823,6 +958,20 @@ export default function Home() {
                 <Button type="submit" variant="primary">Save</Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {uploadLogsOpen && (
+        <div className="dialog-backdrop upload-logs-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setUploadLogsOpen(false); }}>
+          <div className="dialog-panel upload-logs-panel" role="dialog" aria-modal="true" aria-labelledby="upload-logs-title">
+            <div className="dialog-header">
+              <div><span className="dialog-kicker">ADMINISTRATION</span><h2 id="upload-logs-title">Upload Logs</h2></div>
+              <Button variant="quiet" className="dialog-close" onClick={() => setUploadLogsOpen(false)} aria-label="Close upload logs">×</Button>
+            </div>
+            <pre className="upload-logs-text" aria-live="polite">
+              {uploadLogsLoading ? "Loading upload logs..." : uploadLogsError || uploadLogsText || "No upload logs found."}
+            </pre>
           </div>
         </div>
       )}
