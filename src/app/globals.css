@@ -156,7 +156,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .view-switch button { width: 28px; border: 0; border-radius: 4px; color: #89958f; background: transparent; cursor: pointer; }
 .view-switch button.chosen { background: #edf4f0; color: var(--green-dark); }
 .grid-glyph, .list-glyph { font-size: 16px; line-height: 1; }
+.table-glyph { font-size: 14px; line-height: 1; }
 .file-collection { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.file-table-scroll { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 7px; background: white; }
+.file-table { width: 100%; min-width: 580px; border-collapse: collapse; table-layout: fixed; }
+.file-table th { padding: 11px 14px; border-bottom: 1px solid var(--line); color: #78847e; background: #f7f9f7; text-align: left; font-size: 9px; font-weight: 700; }
+.file-table td { height: 54px; padding: 8px 14px; border-bottom: 1px solid #edf0ee; color: #58665f; font-size: 10px; }
+.file-table tbody tr:last-child td { border-bottom: 0; }
+.file-table tbody tr:hover { background: #fbfcfb; }
+.file-table th:first-child { width: 52%; }
+.file-table th:nth-child(2) { width: 17%; }
+.file-table th:nth-child(3) { width: 23%; }
+.file-table th:last-child { width: 54px; }
+.file-table-name { overflow-wrap: anywhere; color: #2d3a35 !important; font-weight: 600; }
+.file-table-date { white-space: nowrap; }
+.file-table-actions { overflow: visible; }
 .file-card { min-height: 112px; padding: 13px 14px; animation: arrive .3s ease both; }
 .file-card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .file-type { width: 33px; height: 33px; display: grid; place-items: center; border-radius: 7px; font-size: 8px; font-weight: 700; letter-spacing: .2px; }
@@ -178,6 +192,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .meta-separator { width: 3px; height: 3px; border-radius: 50%; background: #b6c0bb; }
 .list-layout { display: grid; grid-template-columns: 1fr; gap: 7px; }
 .list-layout .file-card { min-height: 58px; padding: 9px 12px; display: grid; grid-template-columns: 35px minmax(120px, 1fr) minmax(140px, .8fr) 30px; align-items: center; gap: 12px; }
+.list-layout .file-card:has(.file-actions[open]) { z-index: 6; }
 .list-layout .file-card-top { display: contents; }
 .list-layout .file-card-top .file-type { grid-column: 1; grid-row: 1; }
 .list-layout .file-card-top .file-actions { grid-column: 4; grid-row: 1; }

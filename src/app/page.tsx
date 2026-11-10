@@ -192,7 +192,7 @@ export default function Home() {
   const [loginName, setLoginName] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [layout, setLayout] = useState<"grid" | "list" | "table">("grid");
   const [search, setSearch] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -880,6 +880,7 @@ export default function Home() {
               <div className="view-switch" role="group" aria-label="File view">
                 <button type="button" className={layout === "grid" ? "chosen" : ""} onClick={() => setLayout("grid")} aria-label="Grid view" title="Grid view"><span className="grid-glyph">▦</span></button>
                 <button type="button" className={layout === "list" ? "chosen" : ""} onClick={() => setLayout("list")} aria-label="List view" title="List view"><span className="list-glyph">☷</span></button>
+                <button type="button" className={layout === "table" ? "chosen" : ""} onClick={() => setLayout("table")} aria-label="Table view" title="Table view"><span className="table-glyph">▤</span></button>
               </div>
             </div>
               </div>
@@ -887,6 +888,30 @@ export default function Home() {
               {isLoadingFiles ? (
             <div className="empty-state"><span>Loading files...</span></div>
           ) : visibleFiles.length > 0 ? (
+                layout === "table" ? (
+                  <div className="file-table-scroll">
+                    <table className="file-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Filename</th>
+                          <th scope="col">File type</th>
+                          <th scope="col">Date</th>
+                          <th scope="col"><span className="visually-hidden">Actions</span></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleFiles.map((file) => (
+                          <tr key={file.id}>
+                            <td className="file-table-name" title={file.relativePath || file.name}>{file.relativePath || file.name}</td>
+                            <td><span className={`file-type type-${file.kind}`}>{getKindLabel(file.kind)}</span></td>
+                            <td className="file-table-date">{file.uploadedAt}</td>
+                            <td className="file-table-actions"><FileActions onDownload={() => downloadFile(file)} onDelete={() => deleteFile(file.id)} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
             <div className={`file-collection ${layout === "list" ? "list-layout" : ""}`}>
               {visibleFiles.map((file) => (
                 <Card className="file-card" key={file.id}>
@@ -894,14 +919,14 @@ export default function Home() {
                     <span className={`file-type type-${file.kind}`}>{getKindLabel(file.kind)}</span>
                     <FileActions onDownload={() => downloadFile(file)} onDelete={() => deleteFile(file.id)} />
                   </div>
-                  <div className="file-name" title={file.name}>{file.name}</div>
+                  <div className="file-name" title={file.relativePath || file.name}>{file.relativePath || file.name}</div>
                   <div className="file-meta">
-                    {file.relativePath?.includes("/") && <><span className="file-location" title={file.relativePath}>{file.relativePath.slice(0, file.relativePath.lastIndexOf("/"))}</span><span className="meta-separator" /></>}
                     <span>{formatBytes(file.bytes)}</span><span className="meta-separator" /><span>{file.uploadedAt}</span>
                   </div>
                 </Card>
               ))}
             </div>
+            )
           ) : (
             <div className="empty-state">
               <span className="empty-mark">{activeExperiment.files.length === 0 ? "+" : "?"}</span>

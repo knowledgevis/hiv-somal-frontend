@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const apiRoot = (process.env.GIRDER_API_ROOT ?? "http://10.218.3.24:8080/api/v1").replace(/\/$/, "");
+const apiRoot = (process.env.GIRDER_API_ROOT ?? "http://localhost:8080/api/v1").replace(/\/$/, "");
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
