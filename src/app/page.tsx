@@ -119,7 +119,7 @@ function Progress({ value }: { value: number }) {
   );
 }
 
-function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelete: () => void }) {
+function FileActions({ onDownload }: { onDownload: () => void }) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -143,7 +143,6 @@ function FileActions({ onDownload, onDelete }: { onDownload: () => void; onDelet
       <summary aria-label="File actions" title="File actions">...</summary>
       <div className="actions-menu" onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>
         <button type="button" onClick={onDownload}>Download</button>
-        <button type="button" className="danger-action" onClick={onDelete}>Delete</button>
       </div>
     </details>
   );
@@ -612,13 +611,6 @@ export default function Home() {
     }
   }
 
-  function deleteFile(fileId: string) {
-    setExperiments((current) => current.map((experiment) => experiment.id === activeId
-      ? { ...experiment, files: experiment.files.filter((file) => file.id !== fileId) }
-      : experiment,
-    ));
-  }
-
   function downloadFile(file: ExperimentFile) {
     const anchor = document.createElement("a");
     anchor.href = getFileDownloadUrl(file.id);
@@ -749,7 +741,7 @@ export default function Home() {
           <Progress value={Math.min((totalWorkspaceBytes / 500000000) * 100, 100)} />
           <div className="storage-footnote">{totalWorkspaceFiles} files <span>of 500 MB</span></div>
         </div>
-        <div className="sidebar-footer"><span className="status-dot" /> Demo workspace <span className="footer-version">v0.1</span></div>
+        <div className="sidebar-footer"><span className="status-dot" /> Experiment Data Manager <span className="footer-version">v1.0</span></div>
       </aside>
 
       <main className="main-area">
@@ -905,7 +897,7 @@ export default function Home() {
                             <td className="file-table-name" title={file.relativePath || file.name}>{file.relativePath || file.name}</td>
                             <td><span className={`file-type type-${file.kind}`}>{getKindLabel(file.kind)}</span></td>
                             <td className="file-table-date">{file.uploadedAt}</td>
-                            <td className="file-table-actions"><FileActions onDownload={() => downloadFile(file)} onDelete={() => deleteFile(file.id)} /></td>
+                            <td className="file-table-actions"><FileActions onDownload={() => downloadFile(file)} /></td>
                           </tr>
                         ))}
                       </tbody>
@@ -917,7 +909,7 @@ export default function Home() {
                 <Card className="file-card" key={file.id}>
                   <div className="file-card-top">
                     <span className={`file-type type-${file.kind}`}>{getKindLabel(file.kind)}</span>
-                    <FileActions onDownload={() => downloadFile(file)} onDelete={() => deleteFile(file.id)} />
+                    <FileActions onDownload={() => downloadFile(file)} />
                   </div>
                   <div className="file-name" title={file.relativePath || file.name}>{file.relativePath || file.name}</div>
                   <div className="file-meta">
@@ -1027,7 +1019,7 @@ export default function Home() {
               {!editingExperimentId && <>
                 <label className="form-label group-label" htmlFor="experiment-group">Research group</label>
                 <select id="experiment-group" className="input select-input" value={experimentGroup} onChange={(event) => setExperimentGroup(event.target.value)}>
-                  {groups.map((group) => (
+                  {groups.filter((group) => group.name.trim().toLowerCase() !== "hiv-somal admins").map((group) => (
                     <option key={group.id} value={group.name} disabled={!group.collectionId}>
                       {group.name}{group.collectionId ? "" : " (collection missing)"}
                     </option>
