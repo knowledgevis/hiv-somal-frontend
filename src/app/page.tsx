@@ -550,7 +550,7 @@ export default function Home() {
           : experiment,
         ));
         try {
-          await appendUploadActivity(activeExperiment.group, activeExperiment.experimentNumber || "Not provided", relativePath, chunkSize);
+          await appendUploadActivity(activeExperiment.group, activeExperiment.experimentNumber || "Not provided", currentUser?.login || "Unknown", relativePath, chunkSize);
         } catch (error) {
           setApiError(error instanceof Error
             ? `File uploaded, but its activity could not be recorded: ${error.message}`
@@ -738,8 +738,8 @@ export default function Home() {
         <div className="sidebar-spacer" />
         <div className="storage-block">
           <div className="storage-heading"><span>WORKSPACE STORAGE</span><span>{formatBytes(totalWorkspaceBytes)}</span></div>
-          <Progress value={Math.min((totalWorkspaceBytes / 500000000) * 100, 100)} />
-          <div className="storage-footnote">{totalWorkspaceFiles} files <span>of 500 MB</span></div>
+          <Progress value={Math.min((totalWorkspaceBytes / 500000000000) * 100, 100)} />
+          <div className="storage-footnote">{totalWorkspaceFiles} files <span>of 500 GB</span></div>
         </div>
         <div className="sidebar-footer"><span className="status-dot" /> Experiment Data Manager <span className="footer-version">v1.0</span></div>
       </aside>

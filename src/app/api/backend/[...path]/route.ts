@@ -1,19 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const apiRoot = (process.env.GIRDER_API_ROOT ?? "http://localhost:8080/api/v1").replace(/\/$/, "");
+const sessionCookieName = "hivSomalGirderToken";
+const legacySessionCookieName = "girderToken";
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
 };
 
-function clearGirderCookies(response: NextResponse) {
-  response.cookies.set("girderToken", "", {
+function usesSecureCookies(request: NextRequest) {
+  return request.headers.get("x-forwarded-proto")
+    ?.split(",", 1)[0].trim().toLowerCase() === "https";
+}
+
+function expireCookie(response: NextResponse, name: string, secure: boolean) {
+  response.cookies.set(name, "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure,
     sameSite: "lax",
     path: "/api/backend",
     maxAge: 0,
   });
+}
+
+function clearSessionCookies(response: NextResponse, secure: boolean) {
+  expireCookie(response, sessionCookieName, secure);
+  expireCookie(response, legacySessionCookieName, secure);
 }
 
 function isAllowed(path: string[], method: string) {
@@ -45,7 +57,8 @@ async function proxy(request: NextRequest, context: RouteContext) {
   const headers = new Headers();
   const isLogin = path.join("/") === "user/authentication" && request.method === "POST";
   const isLogout = path.join("/") === "user/authentication" && request.method === "DELETE";
-  const token = request.cookies.get("girderToken")?.value;
+  const secureCookies = usesSecureCookies(request);
+  const token = request.cookies.get(sessionCookieName)?.value;
   const contentType = request.headers.get("content-type");
   const range = request.headers.get("range");
   const credentials = isLogin ? await request.json().catch(() => null) : null;
@@ -87,13 +100,14 @@ async function proxy(request: NextRequest, context: RouteContext) {
         : Number.NaN;
       if (loginPayload && typeof loginPayload === "object") delete loginPayload.authToken;
       const response = NextResponse.json(loginPayload?.user ?? {});
-      response.cookies.set("girderToken", returnedToken, {
+      response.cookies.set(sessionCookieName, returnedToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: secureCookies,
         sameSite: "lax",
         path: "/api/backend",
         ...(Number.isFinite(tokenExpires) ? { expires: new Date(tokenExpires) } : {}),
       });
+      expireCookie(response, legacySessionCookieName, secureCookies);
       return response;
     }
 
@@ -103,11 +117,11 @@ async function proxy(request: NextRequest, context: RouteContext) {
       if (value) responseHeaders.set(header, value);
     }
     const response = new NextResponse(upstream.body, { status: upstream.status, headers: responseHeaders });
-    if (isLogout) clearGirderCookies(response);
+    if (isLogout) clearSessionCookies(response, secureCookies);
     return response;
   } catch {
     const response = NextResponse.json({ message: "Could not reach the HyperPath API server." }, { status: 502 });
-    if (isLogout) clearGirderCookies(response);
+    if (isLogout) clearSessionCookies(response, secureCookies);
     return response;
   }
 }

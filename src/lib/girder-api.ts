@@ -275,7 +275,7 @@ export async function uploadItemFileInChunks(
   return uploadedFile;
 }
 
-export async function appendUploadActivity(groupName: string, experimentNumber: string, fileName: string, chunkSize: number) {
+export async function appendUploadActivity(groupName: string, experimentNumber: string, username: string, fileName: string, chunkSize: number) {
   if (groupName.trim().toLowerCase() === "hiv-somal admins") return;
 
   const collections = await listCollections();
@@ -290,7 +290,7 @@ export async function appendUploadActivity(groupName: string, experimentNumber: 
   const items = await listItems(uploadsFolder._id);
   let logItem = items.find((item) => item.name === logName);
   const cleanField = (value: string) => value.replace(/[\t\r\n]+/g, " ");
-  const line = `${new Date().toISOString()}\t${cleanField(groupName)}\t${cleanField(experimentNumber)}\t${cleanField(fileName)}\n`;
+  const line = `${new Date().toISOString()}\t${cleanField(groupName)}\t${cleanField(experimentNumber)}\t${cleanField(username)}\t${cleanField(fileName)}\n`;
 
   if (!logItem) logItem = await createItem(uploadsFolder._id, logName);
 
